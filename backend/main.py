@@ -37,6 +37,7 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from config import settings  # type: ignore
     from memory import Store
     from accounts import Accounts  # type: ignore
+    import auth as authlib  # type: ignore
     from permissions import Approvals  # type: ignore
     from tools import TOOLS, Context, execute as execute_tool  # type: ignore
 
