@@ -9,9 +9,14 @@ from typing import Any, Dict, List
 
 import httpx
 
-from . import tools as tool_registry
-from .permissions import Approvals
-from .tools import Context, ToolError
+try:  # package import
+    from . import tools as tool_registry
+    from .permissions import Approvals
+    from .tools import Context, ToolError
+except ImportError:  # flat import (uvicorn main:app from inside backend/)
+    import tools as tool_registry  # type: ignore
+    from permissions import Approvals  # type: ignore
+    from tools import Context, ToolError  # type: ignore
 
 SYSTEM_PROMPT = (
     "أنت NEXORA AI، وكيل ذكي بيده أدوات حقيقية. قواعدك:\n"

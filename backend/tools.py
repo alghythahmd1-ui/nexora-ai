@@ -15,8 +15,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List
 from zoneinfo import ZoneInfo
 
-from . import search
-from .permissions import SENSITIVE_TOOLS
+try:  # package import
+    from . import search
+    from .permissions import SENSITIVE_TOOLS
+except ImportError:  # flat import (uvicorn main:app from inside backend/)
+    import search  # type: ignore
+    from permissions import SENSITIVE_TOOLS  # type: ignore
 
 WORKSPACE = "workspace"
 
