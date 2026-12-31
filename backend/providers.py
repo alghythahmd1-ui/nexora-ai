@@ -35,6 +35,18 @@ CATALOG: List[Dict[str, Any]] = [
         "notes": "المستخدم حاليًا — طبقة مجانية سخية وسريعة",
     },
     {
+        "name": "pollinations",
+        "label": "Pollinations (بدون مفتاح)",
+        "style": OPENAI_STYLE,
+        "base": "https://text.pollinations.ai",
+        "models": ["openai-fast"],
+        "key_env": [],
+        "free": True,
+        "needs_card": False,
+        "keyless": True,
+        "notes": "شغال فورًا بدون تسجيل — حد مجاني: رد واحد كل 45 ثانية لكل شبكة",
+    },
+    {
         "name": "groq",
         "label": "Groq",
         "style": OPENAI_STYLE,
@@ -110,6 +122,8 @@ def _catalog_item(name: str) -> Optional[Dict[str, Any]]:
 
 
 def resolve_key(provider: Dict[str, Any], saved: Dict[str, str]) -> str:
+    if provider.get("keyless"):
+        return "keyless"
     for env in provider["key_env"]:
         value = (saved.get(env) or os.getenv(env) or "").strip()
         if value:
@@ -126,6 +140,7 @@ def status(saved: Dict[str, str]) -> List[Dict[str, Any]]:
                 "name": provider["name"],
                 "label": provider["label"],
                 "configured": bool(key),
+                "keyless": bool(provider.get("keyless")),
                 "free": provider["free"],
                 "needs_card": provider["needs_card"],
                 "models": provider["models"],
@@ -171,14 +186,16 @@ async def call_provider(
                 raise RuntimeError("empty_reply")
             return text, model
 
-        url = f"{provider['base']}/chat/completions"
+        url = f"{provider['base']}/openai" if provider.get("keyless") else f"{provider['base']}/chat/completions"
         payload = {
             "model": model,
             "messages": [{"role": m.get("role", "user"), "content": m.get("content", "")} for m in messages],
             "temperature": 0.5,
             "max_tokens": 1200,
         }
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        if not provider.get("keyless"):
+            headers["Authorization"] = f"Bearer {key}"
         if provider["name"] == "openrouter":
             headers["HTTP-Referer"] = "https://github.com/alghythahmd1-ui/nexora-ai"
             headers["X-Title"] = "NEXORA AI"

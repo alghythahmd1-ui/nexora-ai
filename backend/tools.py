@@ -104,6 +104,37 @@ async def _fetch_page(ctx: Context, url: str = "", **_) -> Dict[str, Any]:
     return await search.fetch_page(url)
 
 
+async def _generate_image(ctx: Context, prompt: str = "", **_) -> Dict[str, Any]:
+    """Free image generation with no key (Pollinations), saved in the workspace."""
+    prompt = (prompt or "").strip()
+    if not prompt:
+        raise ToolError("prompt is required")
+    import hashlib
+    import urllib.parse
+
+    import httpx
+
+    encoded = urllib.parse.quote(prompt[:400])
+    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&nologo=true"
+    async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
+        response = await client.get(url)
+    if response.status_code != 200 or not response.content:
+        raise ToolError(f"image provider answered {response.status_code}")
+    folder = ctx.root / "images"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = "img-" + hashlib.sha1(prompt.encode("utf-8")).hexdigest()[:12] + ".jpg"
+    path = folder / name
+    path.write_bytes(response.content)
+    return {
+        "prompt": prompt,
+        "file": str(path.name),
+        "folder": "images",
+        "bytes": len(response.content),
+        "provider": "pollinations",
+        "note": "الصورة محفوظة في مساحة عمل الوكيل (images/) ومجانية بدون مفتاح",
+    }
+
+
 async def _list_workspace(ctx: Context, path: str = "", **_) -> Dict[str, Any]:
     target = ctx.resolve(path or ".")
     if not target.exists():
@@ -233,6 +264,7 @@ TOOLS: Dict[str, Tool] = {
         Tool("current_time", "الوقت الحالي في توقيت معين.", _obj({"timezone": {"type": "string"}}), _current_time),
         Tool("web_search", "بحث على الإنترنت وإرجاع نتائج بروابط حقيقية.", _obj({"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]), _web_search),
         Tool("fetch_page", "قراءة صفحة ويب وإرجاع نصها.", _obj({"url": {"type": "string"}}, ["url"]), _fetch_page),
+        Tool("generate_image", "توليد صورة من وصف نصي (مجاني بدون مفتاح).", _obj({"prompt": {"type": "string"}}, ["prompt"]), _generate_image),
         Tool("list_workspace", "عرض ملفات مساحة عمل الوكيل.", _obj({"path": {"type": "string"}}), _list_workspace),
         Tool("read_workspace_file", "قراءة ملف من مساحة العمل.", _obj({"path": {"type": "string"}}, ["path"]), _read_workspace_file),
         Tool("write_workspace_file", "كتابة ملف في مساحة العمل (يحتاج موافقة المالك).", _obj({"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]), _write_workspace_file),
