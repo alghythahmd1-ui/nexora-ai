@@ -58,6 +58,7 @@ PANEL_HTML = """<!doctype html>
       <button data-tab="errors">الأخطاء</button>
       <button data-tab="files">الملفات</button>
       <button data-tab="payments">الاشتراكات</button>
+      <button data-tab="providers">المزوّدين</button>
       <button data-tab="logout" class="ghost">خروج</button>
     </div>
     <div id="content"></div>
@@ -186,10 +187,53 @@ async function render(overview) {
       <div class="card"><b>طلبات الاشتراك</b>${cards || '<p class="muted">مفيش طلبات لسه</p>'}</div>`;
     return;
   }
+  if (state.tab === 'providers') {
+    const res = await api('/api/admin/providers');
+    const rows = res.body.providers || [];
+    $('content').innerHTML = `<div class="card"><b>مزوّدو الذكاء الاصطناعي</b>
+      <p class="muted">اللي مكتوب «متاح» شغال دلوقتي. اللي محتاج مفتاح: حطه هنا وبيتحفظ على الخادم بس.</p>
+      ${rows.map((p) => `<div class="item">
+        <div><b>${esc(p.label)}</b>
+          <span class="badge">${p.configured ? 'متاح' : 'محتاج مفتاح'}</span>
+          <span class="muted">${p.needs_card ? 'محتاج كارت' : 'مجاني'}${p.keyless ? ' · بدون مفتاح' : ''}</span>
+        </div>
+        <div class="muted">${esc(p.notes || '')}</div>
+        <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">
+          ${p.keyless ? '' : `<input id="pk-${esc(p.name)}" placeholder="API key" style="min-width:240px">
+          <button onclick="saveProviderKey('${esc(p.name)}')">حفظ</button>`}
+          <button class="ghost" onclick="testProvider('${esc(p.name)}')">اختبار برد حقيقي</button>
+        </div>
+        <div id="pt-${esc(p.name)}" class="muted"></div>
+      </div>`).join('')}
+    </div>`;
+    return;
+  }
   if (state.tab === 'files') {
     const res = await api('/api/admin/files');
     $('content').innerHTML = `<div class="card"><b>ملفات مساحة العمل</b>${(res.body.entries || []).map((f) => `
       <div class="item">${esc(f.name)} <span class="muted">${f.dir ? 'مجلد' : f.bytes + ' بايت'}</span></div>`).join('') || '<p class="muted">فاضية</p>'}</div>`;
+  }
+}
+
+const PROVIDER_ENV = { gemini: 'GEMINI_API_KEY', groq: 'GROQ_API_KEY', openrouter: 'OPENROUTER_API_KEY', cerebras: 'CEREBRAS_API_KEY', mistral: 'MISTRAL_API_KEY', openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' };
+
+async function saveProviderKey(name) {
+  const env = PROVIDER_ENV[name];
+  const box = document.getElementById('pk-' + name);
+  if (!env || !box) return;
+  const res = await api('/api/admin/providers', { method: 'POST', body: JSON.stringify({ env, value: box.value.trim() }) });
+  box.value = '';
+  alert(res.ok ? 'اتحفظ' : 'فشل: ' + res.status);
+  render({});
+}
+
+async function testProvider(name) {
+  const out = document.getElementById('pt-' + name);
+  if (out) out.textContent = 'بجرّب…';
+  const res = await api('/api/admin/providers/test', { method: 'POST', body: JSON.stringify({ name }) });
+  const body = res.body || {};
+  if (out) {
+    out.textContent = body.ok ? ('رد حقيقي: ' + body.reply) : ('فشل: ' + JSON.stringify((body.attempts || [])[0] || {}));
   }
 }
 
