@@ -1,4 +1,4 @@
-"""NEXORA AI - FastAPI backend.
+"""NEXORA AI API.
 
 Run locally:
     uvicorn backend.main:app --reload --port 8000
@@ -16,27 +16,31 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 try:  # package import (uvicorn backend.main:app)
-    from .agent import ai_key, mode, run_agent
+    from .admin import PANEL_HTML
+    from .agent import Agent
+    from .config import settings
+    from .memory import Store
+    from .permissions import Approvals
+    from .tools import TOOLS, Context, execute as execute_tool
 except ImportError:  # direct import (uvicorn main:app from inside backend/)
-    from agent import ai_key, mode, run_agent  # type: ignore
-
-APP_NAME = "NEXORA AI"
-APP_VERSION = "0.2.0"
-AGENT_TIMEOUT_SECONDS = float(os.getenv("AGENT_TIMEOUT_SECONDS", "45"))
-RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+    from admin import PANEL_HTML  # type: ignore
+    from agent import Agent  # type: ignore
+    from config import settings  # type: ignore
+    from memory import Store  # type: ignore
+    from permissions import Approvals  # type: ignore
+    from tools import TOOLS, Context, execute as execute_tool  # type: ignore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("nexora")
 
 
 def _resolve_data_dir() -> Path:
-    """Writable data directory that also works on read-only containers."""
     candidate = Path(__file__).resolve().parent.parent / "data"
     try:
         candidate.mkdir(parents=True, exist_ok=True)
@@ -51,12 +55,17 @@ def _resolve_data_dir() -> Path:
 
 
 DATA_DIR = _resolve_data_dir()
+store = Store(DATA_DIR)
+workspace = DATA_DIR / "workspace"
+workspace.mkdir(parents=True, exist_ok=True)
+ctx = Context(workspace, store, settings)
+approvals = Approvals(store)
+agent = Agent(ctx, approvals, settings)
 
-app = FastAPI(title=f"{APP_NAME} API", version=APP_VERSION)
-
+app = FastAPI(title=f"{settings.app_name} API", version=settings.version)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # the Android app sends no browser cookies; tighten if you add a web UI
+    allow_origins=["*"],
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -66,13 +75,13 @@ _hits: Dict[str, Deque[float]] = defaultdict(deque)
 
 
 def _rate_limited(ip: str) -> bool:
-    if RATE_LIMIT_PER_MINUTE <= 0:
+    if settings.rate_limit_per_minute <= 0:
         return False
     now = time.monotonic()
     bucket = _hits[ip]
     while bucket and now - bucket[0] > 60:
         bucket.popleft()
-    if len(bucket) >= RATE_LIMIT_PER_MINUTE:
+    if len(bucket) >= settings.rate_limit_per_minute:
         return True
     bucket.append(now)
     return False
@@ -83,22 +92,28 @@ class AgentRequest(BaseModel):
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
 
 
+def _admin_guard(key: Optional[str]) -> None:
+    expected = settings.admin_key
+    if not expected:
+        raise HTTPException(status_code=503, detail="admin_not_configured")
+    if not key or key != expected:
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
 @app.exception_handler(Exception)
 async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
     log.exception("unhandled error on %s", request.url.path)
-    return JSONResponse(
-        status_code=500,
-        content={"error": "server_error", "detail": type(exc).__name__},
-    )
+    store.log_error(f"http.{request.url.path}", f"{type(exc).__name__}: {exc}")
+    return JSONResponse(status_code=500, content={"error": "server_error", "detail": type(exc).__name__})
 
 
 @app.get("/")
 def root() -> Dict[str, Any]:
     return {
-        "app": APP_NAME,
-        "version": APP_VERSION,
-        "mode": mode(),
-        "endpoints": ["/health", "/api/agent/run"],
+        "app": settings.app_name,
+        "version": settings.version,
+        "mode": settings.mode,
+        "endpoints": ["/health", "/api/agent/run", "/api/agent/tools", "/admin"],
     }
 
 
@@ -106,10 +121,22 @@ def root() -> Dict[str, Any]:
 def health() -> Dict[str, Any]:
     return {
         "ok": True,
-        "app": APP_NAME,
-        "version": APP_VERSION,
-        "mode": mode(),
-        "ai_key_present": ai_key() is not None,
+        "app": settings.app_name,
+        "version": settings.version,
+        "mode": settings.mode,
+        "model_configured": settings.ai_enabled,
+        "tools": len(TOOLS),
+        "admin_configured": bool(settings.admin_key),
+    }
+
+
+@app.get("/api/agent/tools")
+def tools_list() -> Dict[str, Any]:
+    return {
+        "tools": [
+            {"name": tool.name, "description": tool.description, "sensitive": tool.sensitive}
+            for tool in TOOLS.values()
+        ]
     }
 
 
@@ -118,37 +145,91 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
     ip = (request.client.host if request.client else "unknown") or "unknown"
     if _rate_limited(ip):
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
-
     message = req.message.strip()
     if not message:
         return JSONResponse(status_code=422, content={"error": "empty_message"})
-
     try:
-        result = await asyncio.wait_for(
-            run_agent(message, req.history[-20:], DATA_DIR),
-            timeout=AGENT_TIMEOUT_SECONDS,
-        )
+        result = await asyncio.wait_for(agent.run(message, req.history[-20:]), timeout=75)
     except asyncio.TimeoutError:
         return JSONResponse(status_code=504, content={"error": "timeout"})
     except Exception:
         log.exception("agent failed")
         return JSONResponse(status_code=500, content={"error": "agent_failed"})
-
-    reply = str(result.get("reply") or "").strip()
-    if not reply:
+    if not str(result.get("reply") or "").strip():
         return JSONResponse(status_code=502, content={"error": "empty_reply"})
-    steps = [str(s) for s in (result.get("steps") or [])][:12]
-    return JSONResponse(
-        content={"reply": reply, "steps": steps, "mode": mode()}
-    )
+    return JSONResponse(content=result)
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_panel() -> HTMLResponse:
+    return HTMLResponse(PANEL_HTML)
+
+
+@app.get("/api/admin/overview")
+def admin_overview(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {
+        "app": settings.app_name,
+        "version": settings.version,
+        "mode": settings.mode,
+        "model": settings.ai_model or ("auto" if settings.ai_enabled else "not-configured"),
+        "owner_telegram_id": settings.owner_telegram_id,
+        "tools": [tool.name for tool in TOOLS.values()],
+        "stats": store.stats(),
+        "notes": store.notes(10),
+        "workspace": str(workspace),
+    }
+
+
+@app.get("/api/admin/tasks")
+def admin_tasks(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"tasks": store.tasks(50)}
+
+
+@app.get("/api/admin/errors")
+def admin_errors(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"errors": store.errors(50)}
+
+
+@app.get("/api/admin/pending")
+def admin_pending(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"pending": approvals.pending()}
+
+
+@app.get("/api/admin/files")
+def admin_files(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    entries = []
+    for item in sorted(workspace.rglob("*"))[:200]:
+        entries.append(
+            {"name": str(item.relative_to(workspace)), "dir": item.is_dir(), "bytes": item.stat().st_size if item.is_file() else 0}
+        )
+    return {"entries": entries}
+
+
+async def _run_approved(tool: str, arguments: Dict[str, Any]) -> Any:
+    outcome = await execute_tool(tool, arguments, ctx)
+    return outcome.get("result", outcome)
+
+
+@app.post("/api/admin/approve/{action_id}")
+async def admin_approve(action_id: str, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> JSONResponse:
+    _admin_guard(x_nexora_admin_key or key)
+    result = await approvals.approve(action_id, _run_approved)
+    return JSONResponse(status_code=200 if result.get("ok") else 400, content=result)
+
+
+@app.post("/api/admin/reject/{action_id}")
+def admin_reject(action_id: str, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    item = approvals.reject(action_id)
+    return {"ok": bool(item), "action": item}
 
 
 if __name__ == "__main__":  # pragma: no cover
     import uvicorn
 
-    uvicorn.run(
-        "backend.main:app",
-        host="0.0.0.0",
-        port=int(os.getenv("PORT", "8000")),
-        reload=False,
-    )
+    uvicorn.run("backend.main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")), reload=False)

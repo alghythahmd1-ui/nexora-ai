@@ -1,0 +1,179 @@
+"""Owner-only admin panel (single page, no build step)."""
+
+PANEL_HTML = """<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEXORA AI - لوحة الإدارة</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.6 system-ui, "Segoe UI", Tahoma, sans-serif; background:#070A12; color:#E7ECF3; }
+  header { padding:16px 18px; border-bottom:1px solid #1B2436; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; letter-spacing:1px; }
+  .badge { font-size:11px; padding:3px 9px; border-radius:999px; background:#10252B; color:#55E5D8; border:1px solid #1E3A40; }
+  main { padding:16px; max-width:980px; margin:0 auto; }
+  input, button, textarea { font:inherit; }
+  input[type=password], input[type=text] { width:100%; padding:11px 13px; border-radius:12px; border:1px solid #1F2A3D; background:#111827; color:#E7ECF3; }
+  button { padding:9px 16px; border-radius:11px; border:0; background:#55E5D8; color:#070A12; font-weight:700; cursor:pointer; }
+  button.ghost { background:#16203A; color:#CFE3FF; }
+  button.warn { background:#F87171; color:#1A0A0A; }
+  .card { background:#0E1422; border:1px solid #1B2436; border-radius:16px; padding:14px; margin-bottom:14px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; }
+  .stat { background:#111827; border-radius:12px; padding:11px; text-align:center; }
+  .stat b { display:block; font-size:20px; color:#55E5D8; }
+  .stat span { font-size:11px; color:#8B9AB3; }
+  pre { background:#0A0F1A; padding:10px; border-radius:10px; overflow:auto; font-size:12px; margin:0; }
+  .item { border-top:1px solid #1B2436; padding:10px 0; }
+  .item:first-child { border-top:0; }
+  .muted { color:#8B9AB3; font-size:12px; }
+  a { color:#7DD3FC; }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+  .tabs button { background:#111827; color:#9FB0C8; }
+  .tabs button.active { background:#55E5D8; color:#070A12; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NEXORA AI</h1>
+  <span class="badge" id="mode">—</span>
+  <span class="badge" id="status">غير متصل</span>
+</header>
+<main>
+  <div class="card" id="login">
+    <div class="row">
+      <input id="key" type="password" placeholder="مفتاح الإدارة" autocomplete="off">
+      <button onclick="saveKey()">دخول</button>
+    </div>
+    <p class="muted">المفتاح بيتحفظ في المتصفح بس ومش بيتبعت لأي مكان غير الخادم.</p>
+  </div>
+
+  <div id="panel" style="display:none">
+    <div class="tabs">
+      <button data-tab="overview" class="active">نظرة عامة</button>
+      <button data-tab="pending">موافقات</button>
+      <button data-tab="tasks">المهام</button>
+      <button data-tab="errors">الأخطاء</button>
+      <button data-tab="files">الملفات</button>
+      <button data-tab="logout" class="ghost">خروج</button>
+    </div>
+    <div id="content"></div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { tab: 'overview', key: sessionStorage.getItem('nexora_key') || '' };
+
+function api(path, options) {
+  return fetch(path, Object.assign({ headers: { 'X-NEXORA-ADMIN-KEY': state.key } }, options || {}))
+    .then(async (r) => ({ ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) }));
+}
+
+function saveKey() {
+  state.key = $('key').value.trim();
+  sessionStorage.setItem('nexora_key', state.key);
+  boot();
+}
+
+function logout() {
+  state.key = '';
+  sessionStorage.removeItem('nexora_key');
+  $('panel').style.display = 'none';
+  $('login').style.display = 'block';
+}
+
+function esc(text) {
+  return String(text == null ? '' : text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function boot() {
+  if (!state.key) { $('login').style.display = 'block'; return; }
+  const health = await fetch('/health').then((r) => r.json()).catch(() => ({}));
+  $('mode').textContent = health.mode === 'ai' ? 'ذكاء اصطناعي' : 'وضع تجريبي';
+  const result = await api('/api/admin/overview');
+  if (!result.ok) {
+    $('status').textContent = result.status === 401 ? 'المفتاح غلط' : 'تعذر الدخول';
+    $('login').style.display = 'block';
+    return;
+  }
+  $('login').style.display = 'none';
+  $('panel').style.display = 'block';
+  $('status').textContent = 'متصل';
+  render(result.body);
+}
+
+async function render(overview) {
+  if (state.tab === 'overview') {
+    const s = overview.stats || {};
+    $('content').innerHTML = `
+      <div class="card">
+        <div class="grid">
+          <div class="stat"><b>${esc(overview.mode)}</b><span>الوضع</span></div>
+          <div class="stat"><b>${esc(overview.model || '—')}</b><span>الموديل</span></div>
+          <div class="stat"><b>${esc(s.tasks ?? 0)}</b><span>مهام</span></div>
+          <div class="stat"><b>${esc(s.pending ?? 0)}</b><span>موافقات معلقة</span></div>
+          <div class="stat"><b>${esc(s.errors ?? 0)}</b><span>أخطاء</span></div>
+          <div class="stat"><b>${esc((overview.tools || []).length)}</b><span>أدوات</span></div>
+        </div>
+      </div>
+      <div class="card"><b>الأدوات المتاحة</b><p class="muted">${esc((overview.tools || []).join(' · '))}</p></div>
+      <div class="card"><b>آخر الملاحظات</b>${(overview.notes || []).map((n) => `<div class="item">${esc(n.text)}<div class="muted">${esc(n.at)}</div></div>`).join('') || '<p class="muted">لا يوجد</p>'}</div>`;
+    return;
+  }
+  if (state.tab === 'pending') {
+    const res = await api('/api/admin/pending');
+    const items = res.body.pending || [];
+    $('content').innerHTML = `<div class="card"><b>إجراءات محتاجة موافقتك</b>
+      ${items.map((p) => `<div class="item">
+        <div><b>${esc(p.tool)}</b> <span class="muted">${esc(p.at)}</span></div>
+        <pre>${esc(JSON.stringify(p.arguments, null, 2))}</pre>
+        <div class="row" style="margin-top:8px">
+          <button onclick="decide('${esc(p.id)}','approve')">موافقة وتنفيذ</button>
+          <button class="warn" onclick="decide('${esc(p.id)}','reject')">رفض</button>
+        </div>
+      </div>`).join('') || '<p class="muted">مفيش حاجة معلقة</p>'}</div>`;
+    return;
+  }
+  if (state.tab === 'tasks') {
+    const res = await api('/api/admin/tasks');
+    $('content').innerHTML = `<div class="card"><b>سجل المهام</b>${(res.body.tasks || []).map((t) => `
+      <div class="item"><div><b>${esc(t.title)}</b> <span class="muted">${esc(t.status)} · ${esc(t.at)}</span></div>
+      <div class="muted">${esc((t.tools || []).join(' · '))}</div></div>`).join('') || '<p class="muted">لا يوجد</p>'}</div>`;
+    return;
+  }
+  if (state.tab === 'errors') {
+    const res = await api('/api/admin/errors');
+    $('content').innerHTML = `<div class="card"><b>سجل الأخطاء</b>${(res.body.errors || []).map((e) => `
+      <div class="item"><div class="muted">${esc(e.at)} · ${esc(e.where)}</div><pre>${esc(e.detail)}</pre></div>`).join('') || '<p class="muted">لا يوجد</p>'}</div>`;
+    return;
+  }
+  if (state.tab === 'files') {
+    const res = await api('/api/admin/files');
+    $('content').innerHTML = `<div class="card"><b>ملفات مساحة العمل</b>${(res.body.entries || []).map((f) => `
+      <div class="item">${esc(f.name)} <span class="muted">${f.dir ? 'مجلد' : f.bytes + ' بايت'}</span></div>`).join('') || '<p class="muted">فاضية</p>'}</div>`;
+  }
+}
+
+async function decide(id, action) {
+  const res = await api(`/api/admin/${action}/${id}`, { method: 'POST' });
+  alert(res.ok ? (action === 'approve' ? 'تم التنفيذ' : 'تم الرفض') : 'فشل: ' + res.status);
+  render(await api('/api/admin/overview').then((r) => r.body));
+}
+
+document.querySelectorAll('.tabs button').forEach((button) => {
+  button.addEventListener('click', () => {
+    if (button.dataset.tab === 'logout') { logout(); return; }
+    state.tab = button.dataset.tab;
+    document.querySelectorAll('.tabs button').forEach((b) => b.classList.remove('active'));
+    button.classList.add('active');
+    render({});
+  });
+});
+
+boot();
+</script>
+</body>
+</html>
+"""

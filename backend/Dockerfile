@@ -1,4 +1,4 @@
-# Free-tier friendly image (works on Hugging Face Spaces: port 7860).
+# Free-tier friendly image. Works on any Docker host (port from $PORT).
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -7,10 +7,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY backend/requirements.txt ./backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt
 
-COPY . .
+COPY backend ./backend
+RUN mkdir -p /app/data
 
 EXPOSE 7860
 

@@ -1,234 +1,265 @@
-"""NEXORA AI agent core.
-
-Two modes:
-  * "ai"   - a free-tier Gemini key is configured (GEMINI_API_KEY / AI_API_KEY).
-  * "demo" - no key at all. The agent still answers, using only local tools,
-             and says plainly that no AI model is connected.
-
-No paid service is used anywhere.
-"""
+"""The NEXORA agent: plan, call tools, answer, and ask before anything risky."""
 from __future__ import annotations
 
-import ast
 import asyncio
-import datetime as _dt
-import math
-import os
-import operator
+import json
 import re
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List
 
 import httpx
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-AI_TIMEOUT_SECONDS = float(os.getenv("AI_TIMEOUT_SECONDS", "20"))
+from . import tools as tool_registry
+from .permissions import Approvals
+from .tools import Context, ToolError
 
 SYSTEM_PROMPT = (
-    "أنت NEXORA AI، مساعد ذكي موجز ودقيق. أجب بالعربية الواضحة أو بنفس لغة المستخدم. "
-    "لو المعلومة غير متأكد منها قل ذلك. لا تخترع روابط أو أرقامًا."
+    "أنت NEXORA AI، وكيل ذكي بيده أدوات حقيقية. قواعدك:\n"
+    "1. قبل أي مهمة معقدة اكتب خطة قصيرة مرقّمة (2 إلى 5 خطوات) وبعدين نفّذها بالأدوات.\n"
+    "2. استخدم web_search أو fetch_page لما تحتاج معلومة من الإنترنت، وانقل الروابط اللي جبتها للمستخدم كمراجع.\n"
+    "3. ما تخترعش معلومة ولا رابط. لو مش لاقي مصدر قول إنك مش لاقي.\n"
+    "4. الأدوات الحساسة (كتابة/حذف ملفات، إنشاء مشاريع، نشر، إرسال خارجي) مش بتتنفذ غير بموافقة المالك، "
+    "فلو الأداة رجعت pending_approval قول للمستخدم إنه لازم يوافق.\n"
+    "5. ردودك بالعربي الواضح، مختصرة، ومن غير حشو.\n"
 )
 
-_ALLOWED_OPS = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
-    ast.USub: operator.neg,
-    ast.UAdd: operator.pos,
-}
-_ALLOWED_NAMES = {"pi": math.pi, "e": math.e}
-_ALLOWED_FUNCS = {
-    "sqrt": math.sqrt,
-    "abs": abs,
-    "round": round,
-    "sin": math.sin,
-    "cos": math.cos,
-    "tan": math.tan,
-    "log": math.log,
-    "log10": math.log10,
-}
+_URL_RE = re.compile(r"https?://[^\s<>\"']+")
 
 
-def ai_key() -> Optional[str]:
-    """Return the configured free-tier key, if any."""
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AI_API_KEY"):
-        value = os.getenv(name)
-        if value and value.strip():
-            return value.strip()
-    return None
+class Agent:
+    def __init__(self, ctx: Context, approvals: Approvals, settings):
+        self.ctx = ctx
+        self.approvals = approvals
+        self.settings = settings
+        self._model: str | None = settings.ai_model or None
+        self._model_checked = False
 
-
-def mode() -> str:
-    return "ai" if ai_key() else "demo"
-
-
-# --------------------------------------------------------------------------- #
-# local tools
-# --------------------------------------------------------------------------- #
-def _eval_node(node: ast.AST) -> float:
-    if isinstance(node, ast.Expression):
-        return _eval_node(node.body)
-    if isinstance(node, ast.Constant):
-        if isinstance(node.value, (int, float)):
-            return node.value
-        raise ValueError("قيمة غير مدعومة")
-    if isinstance(node, ast.BinOp) and type(node.op) in _ALLOWED_OPS:
-        return _ALLOWED_OPS[type(node.op)](_eval_node(node.left), _eval_node(node.right))
-    if isinstance(node, ast.UnaryOp) and type(node.op) in _ALLOWED_OPS:
-        return _ALLOWED_OPS[type(node.op)](_eval_node(node.operand))
-    if isinstance(node, ast.Name) and node.id in _ALLOWED_NAMES:
-        return _ALLOWED_NAMES[node.id]
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _ALLOWED_FUNCS:
-        args = [_eval_node(a) for a in node.args]
-        return _ALLOWED_FUNCS[node.func.id](*args)
-    raise ValueError("تعبير غير مدعوم")
-
-
-def calculate(expression: str) -> str:
-    """Evaluate a plain arithmetic expression safely (no eval of arbitrary code)."""
-    cleaned = expression.replace("×", "*").replace("÷", "/").replace("^", "**").replace("٪", "%")
-    cleaned = re.sub(r"[^0-9+\-*/%(). a-zA-Z,]", "", cleaned)
-    if not cleaned.strip():
-        raise ValueError("لا يوجد تعبير حسابي")
-    tree = ast.parse(cleaned, mode="eval")
-    value = _eval_node(tree)
-    if isinstance(value, float) and value.is_integer():
-        value = int(value)
-    return f"{value}"
-
-
-def _looks_like_math(text: str) -> bool:
-    if not re.search(r"\d", text):
-        return False
-    if not re.search(r"[+\-*/%^×÷]", text):
-        return False
-    return bool(re.fullmatch(r"[0-9+\-*/%^×÷().,\s]+", text.strip()))
-
-
-# --------------------------------------------------------------------------- #
-# demo (no key) replies
-# --------------------------------------------------------------------------- #
-def _demo_reply(message: str) -> Dict[str, Any]:
-    steps: List[str] = ["الوضع التجريبي: مفيش مفتاح AI متوصل، فشغّلت الأدوات المحلية بس"]
-    low = message.lower()
-
-    if _looks_like_math(message):
+    # ------------------------------------------------------------- model
+    async def _resolve_model(self) -> str | None:
+        if self._model:
+            return self._model
+        if self._model_checked:
+            return None
+        self._model_checked = True
+        if not self.settings.ai_enabled:
+            return None
         try:
-            result = calculate(message)
-            steps.append(f"حسبت التعبير محليًا: {message.strip()} = {result}")
-            return {"reply": f"الناتج: {result}", "steps": steps}
-        except Exception:
-            steps.append("التعبير الحسابي مش مفهوم، حاول تكتبه أبسط")
+            async with httpx.AsyncClient(timeout=20) as client:
+                response = await client.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    params={"key": self.settings.ai_key, "pageSize": 200},
+                )
+            if response.status_code != 200:
+                self.ctx.store.log_error("agent.models", f"HTTP {response.status_code}: {response.text[:200]}")
+                return None
+            models = response.json().get("models", [])
+        except Exception as exc:
+            self.ctx.store.log_error("agent.models", f"{type(exc).__name__}: {exc}")
+            return None
 
-    if any(word in low for word in ("الوقت", "الساعه", "الساعة", "time", "date", "التاريخ")):
-        now = _dt.datetime.now().astimezone()
-        steps.append("قرأت ساعة الخادم")
-        return {
-            "reply": "الوقت على الخادم دلوقتي: "
-            + now.strftime("%Y-%m-%d %H:%M")
-            + f" (توقيت {now.tzname() or 'محلي'})",
-            "steps": steps,
-        }
+        usable = [
+            m.get("name", "").split("/")[-1]
+            for m in models
+            if "generateContent" in (m.get("supportedGenerationMethods") or [])
+        ]
+        if not usable:
+            return None
+        preferred = [m for m in usable if "flash" in m and "vision" not in m and "embedding" not in m]
+        self._model = (preferred or usable)[0]
+        return self._model
 
-    if any(word in low for word in ("مين انت", "من انت", "who are you", "اسمك", "بتعمل ايه")):
-        steps.append("عرّفت نفسي")
+    # -------------------------------------------------------------- plan
+    async def plan(self, message: str) -> List[str]:
+        text = (message or "").strip()
+        steps: List[str] = ["فهمت الطلب: " + text[:120]]
+        low = text.lower()
+        if any(word in low for word in ("ابحث", "بحث", "search", "دور", "مصدر", "أحدث", "اخر")):
+            steps.append("هبحث على الإنترنت من المصادر المجانية وأجيب روابط")
+        if re.search(r"\d\s*[-+*/×÷]\s*\d", text):
+            steps.append("هحسب التعبير الحسابي")
+        if any(word in low for word in ("مشروع", "موقع", "تطبيق", "بوت", "project")):
+            steps.append("هجهّز هيكل المشروع (بعد موافقتك)")
+        if any(word in low for word in ("ملف", "اكتب", "file")):
+            steps.append("هتعامل مع ملفات مساحة العمل (بعد موافقتك)")
+        if len(steps) == 1:
+            steps.append("هرد مباشرة من غير أدوات")
+        return steps
+
+    # ------------------------------------------------------------ gemini
+    async def _gemini(self, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+        model = await self._resolve_model()
+        if not model:
+            raise RuntimeError("no model available")
+
+        contents: List[Dict[str, Any]] = []
+        for item in history[-12:]:
+            role = str(item.get("role", "user")).lower()
+            text = str(item.get("content", "")).strip()
+            if not text:
+                continue
+            contents.append({"role": "model" if role in ("assistant", "model") else "user", "parts": [{"text": text[:3000]}]})
+        contents.append({"role": "user", "parts": [{"text": message[:4000]}]})
+
+        steps: List[str] = []
+        used: List[str] = []
+        sources: List[Dict[str, Any]] = []
+        pending: List[Dict[str, Any]] = []
+        reply_text = ""
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        async with httpx.AsyncClient(timeout=self.settings.request_timeout) as client:
+            for _ in range(self.settings.max_tool_rounds):
+                payload = {
+                    "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "contents": contents,
+                    "tools": [{"functionDeclarations": tool_registry.schema_list()}],
+                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1200},
+                }
+                response = await client.post(url, params={"key": self.settings.ai_key}, json=payload)
+                if response.status_code != 200:
+                    raise RuntimeError(f"gemini HTTP {response.status_code}: {response.text[:200]}")
+                data = response.json()
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    break
+                parts = (candidates[0].get("content") or {}).get("parts") or []
+                calls = [p.get("functionCall") for p in parts if isinstance(p, dict) and p.get("functionCall")]
+                text_parts = [p.get("text", "") for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)]
+                if text_parts:
+                    reply_text = "\n".join(t.strip() for t in text_parts if t.strip())
+                if not calls:
+                    break
+
+                contents.append({"role": "model", "parts": parts})
+                responses = []
+                for call in calls:
+                    name = call.get("name", "")
+                    args = call.get("args") or {}
+                    used.append(name)
+                    tool = tool_registry.TOOLS.get(name)
+                    if tool and tool.sensitive:
+                        item = self.approvals.request(name, args, f"الأداة {name} تحتاج موافقة المالك")
+                        pending.append(item)
+                        steps.append(f"طلبت موافقتك على: {name}")
+                        output = {
+                            "status": "pending_owner_approval",
+                            "action_id": item["id"],
+                            "message": "الأداة لم تُنفَّذ. المالك لازم يوافق من لوحة الإدارة.",
+                        }
+                    else:
+                        try:
+                            output = (await tool_registry.execute(name, args, self.ctx))["result"]
+                            steps.append(f"نفّذت الأداة: {name}")
+                        except ToolError as exc:
+                            output = {"error": str(exc)}
+                            steps.append(f"فشلت الأداة {name}: {exc}")
+                        except Exception as exc:
+                            output = {"error": type(exc).__name__}
+                            steps.append(f"فشلت الأداة {name}")
+                            self.ctx.store.log_error(f"tool.{name}", f"{type(exc).__name__}: {exc}")
+                    if name in ("web_search", "fetch_page"):
+                        for result in (output.get("results") or []):
+                            if result.get("url"):
+                                sources.append({"title": result.get("title", ""), "url": result["url"], "engine": result.get("engine", "")})
+                        if output.get("url") and output.get("status"):
+                            sources.append({"title": output.get("title", ""), "url": output["url"], "engine": "page"})
+                    responses.append({"functionResponse": {"name": name, "response": {"result": output}}})
+                contents.append({"role": "user", "parts": responses})
+            else:
+                steps.append("وصلت للحد الأقصى من جولات الأدوات")
+
+        if not reply_text:
+            reply_text = "نفّذت اللي قدرت عليه. قوللي لو عايز أكمل خطوة معينة."
+        return {"reply": reply_text, "steps": steps, "tools_used": used, "sources": _dedupe_sources(sources), "pending_actions": pending, "mode": "ai", "model": model}
+
+    # -------------------------------------------------------------- demo
+    async def _demo(self, message: str) -> Dict[str, Any]:
+        low = message.lower()
+        steps = ["الوضع التجريبي: مفيش مفتاح Gemini متوصل، فبشتغل بالأدوات المحلية بس"]
+        used: List[str] = []
+        sources: List[Dict[str, Any]] = []
+
+        if re.search(r"\d", message) and re.search(r"[+\-*/%^×÷]", message) and re.fullmatch(r"[0-9+\-*/%^×÷().,\s]+", message.strip()):
+            try:
+                out = (await tool_registry.execute("calculator", {"expression": message}, self.ctx))["result"]
+                used.append("calculator")
+                steps.append("حسبت التعبير محليًا")
+                return {"reply": f"الناتج: {out['result']}", "steps": steps, "tools_used": used, "sources": [], "pending_actions": [], "mode": "demo"}
+            except Exception:
+                steps.append("التعبير الحسابي مش مفهوم")
+
+        if any(word in low for word in ("ابحث", "بحث", "search", "دور", "مصدر")):
+            query = re.sub(r"^(ابحث|دور|search)\s*(عن|على|لي|for)?\s*", "", message, flags=re.I).strip() or message
+            out = (await tool_registry.execute("web_search", {"query": query, "limit": 5}, self.ctx))["result"]
+            used.append("web_search")
+            results = out.get("results") or []
+            if results:
+                steps.append(f"بحثت في: {', '.join(out.get('providers') or [])}")
+                lines = [f"لقيت {len(results)} نتيجة:"]
+                for index, item in enumerate(results, 1):
+                    lines.append(f"{index}. {item['title']}\n   {item['url']}\n   {item.get('snippet','')[:160]}")
+                sources = [{"title": r["title"], "url": r["url"], "engine": r.get("engine", "")} for r in results]
+                return {"reply": "\n".join(lines), "steps": steps, "tools_used": used, "sources": sources, "pending_actions": [], "mode": "demo"}
+            steps.append("مفيش نتائج من المصادر المتاحة")
+            return {"reply": "بحثت ومفيش نتائج من المصادر المجانية المتاحة دلوقتي. جرّب كلمات أقل أو بالإنجليزي.", "steps": steps, "tools_used": used, "sources": [], "pending_actions": [], "mode": "demo"}
+
+        if any(word in low for word in ("الوقت", "الساعة", "الساعه", "time", "التاريخ")):
+            out = (await tool_registry.execute("current_time", {"timezone": "Africa/Cairo"}, self.ctx))["result"]
+            used.append("current_time")
+            steps.append("قرأت ساعة الخادم")
+            return {"reply": f"الوقت دلوقتي: {out['human']} ({out['timezone']})", "steps": steps, "tools_used": used, "sources": [], "pending_actions": [], "mode": "demo"}
+
+        steps.append("شرحت الحالة للمستخدم")
         return {
             "reply": (
-                "أنا NEXORA AI — واجهة تطبيق موصولة بخادم FastAPI بتاعك.\n"
-                "دلوقتي شغال بالوضع التجريبي: بحسب وأجيب الوقت وأرد من غير أي موديل AI.\n"
-                "لو ضفت مفتاح Gemini المجاني في إعدادات الخادم، هبقى أرد بالذكاء الاصطناعي الكامل."
+                "أنا NEXORA AI، ووكيلي بيشتغل دلوقتي بالوضع التجريبي من غير موديل AI.\n"
+                "اللي بيشتغل فعليًا: البحث على الإنترنت بروابط، الحساب، الوقت، وملفات مساحة العمل.\n"
+                "لو ضفت مفتاح Gemini المجاني في متغيرات بيئة الخادم باسم GEMINI_API_KEY، "
+                "هخطط للمهام وأستخدم الأدوات وأرد بذكاء كامل. مفيش أي دفع في ده."
             ),
             "steps": steps,
+            "tools_used": used,
+            "sources": [],
+            "pending_actions": [],
+            "mode": "demo",
         }
 
-    words = len(re.findall(r"\S+", message))
-    steps.append(f"عدّيت الكلمات: {words}")
-    steps.append("جهّزت خطة مبدئية للمهمة")
-    return {
-        "reply": (
-            f"وصلتني رسالتك ({words} كلمة).\n\n"
-            "أنا شغال بالوضع التجريبي من غير موديل AI، فمش هقدر أفهم الطلبات المعقدة.\n\n"
-            "عشان أشغّل الذكاء الكامل: ضيف مفتاح Gemini المجاني (AI Studio) في متغيرات بيئة الخادم "
-            "باسم GEMINI_API_KEY، وأعد تشغيل الخدمة. مفيش أي دفع مطلوب في ده."
-        ),
-        "steps": steps,
-    }
+    # --------------------------------------------------------------- run
+    async def run(self, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+        started = time.time()
+        task = self.ctx.store.add_task(message[:120], await self.plan(message))
+        self.ctx.store.log_turn("user", message)
+        try:
+            if self.settings.ai_enabled and await self._resolve_model():
+                try:
+                    result = await self._gemini(message, history)
+                except Exception as exc:
+                    self.ctx.store.log_error("agent.gemini", f"{type(exc).__name__}: {exc}")
+                    result = await self._demo(message)
+                    result["steps"] = [f"تعذّر استخدام الموديل ({type(exc).__name__})، رجعت للأدوات المحلية"] + result["steps"]
+            else:
+                result = await self._demo(message)
+        except Exception as exc:
+            self.ctx.store.log_error("agent.run", f"{type(exc).__name__}: {exc}")
+            self.ctx.store.update_task(task["id"], status="failed")
+            raise
+        result["elapsed_ms"] = int((time.time() - started) * 1000)
+        result["task_id"] = task["id"]
+        self.ctx.store.log_turn("assistant", result["reply"], {"tools": result.get("tools_used", [])})
+        self.ctx.store.update_task(
+            task["id"],
+            status="needs_owner" if result.get("pending_actions") else "done",
+            tools=result.get("tools_used", []),
+        )
+        return result
 
 
-# --------------------------------------------------------------------------- #
-# Gemini (free tier) call
-# --------------------------------------------------------------------------- #
-async def _gemini_reply(message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
-    key = ai_key()
-    if not key:
-        raise RuntimeError("no key")
-
-    contents: List[Dict[str, Any]] = []
-    for item in history:
-        role = str(item.get("role", "")).strip().lower()
-        text = str(item.get("content", "")).strip()
-        if not text:
+def _dedupe_sources(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    seen, out = set(), []
+    for item in sources:
+        url = item.get("url")
+        if not url or url in seen:
             continue
-        contents.append(
-            {
-                "role": "model" if role in ("assistant", "model", "ai") else "user",
-                "parts": [{"text": text[:4000]}],
-            }
-        )
-    contents.append({"role": "user", "parts": [{"text": message[:4000]}]})
-
-    payload = {
-        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": contents,
-        "generationConfig": {"temperature": 0.6, "maxOutputTokens": 900},
-    }
-    url = GEMINI_URL.format(model=GEMINI_MODEL)
-
-    async with httpx.AsyncClient(timeout=AI_TIMEOUT_SECONDS) as client:
-        response = await client.post(
-            url,
-            params={"key": key},
-            json=payload,
-            headers={"Content-Type": "application/json"},
-        )
-    if response.status_code != 200:
-        detail = response.text[:300]
-        raise RuntimeError(f"Gemini HTTP {response.status_code}: {detail}")
-
-    data = response.json()
-    candidates = data.get("candidates") or []
-    parts: List[str] = []
-    if candidates:
-        for part in (candidates[0].get("content") or {}).get("parts", []) or []:
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
-                parts.append(part["text"])
-    text = "\n".join(p.strip() for p in parts if p.strip())
-    if not text:
-        raise RuntimeError("Gemini رجّع رد فاضي")
-
-    return {
-        "reply": text,
-        "steps": [f"أرسلت الطلب إلى Gemini ({GEMINI_MODEL})", "استلمت الرد وفككته"],
-    }
-
-
-async def run_agent(
-    message: str,
-    history: Optional[List[Dict[str, Any]]],
-    data_dir: Path,
-) -> Dict[str, Any]:
-    """Entry point used by the API layer."""
-    history = history or []
-    try:
-        if ai_key():
-            return await _gemini_reply(message, history)
-    except Exception as exc:  # keep the app usable when the key/quota fails
-        fallback = _demo_reply(message)
-        fallback["steps"] = [f"تعذّر استخدام Gemini ({type(exc).__name__})، رجعت للأدوات المحلية"] + fallback["steps"]
-        return fallback
-    return await asyncio.to_thread(_demo_reply, message)
+        seen.add(url)
+        out.append(item)
+    return out[:10]
