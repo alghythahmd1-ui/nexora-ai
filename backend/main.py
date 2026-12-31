@@ -258,6 +258,16 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
                     "user": gate["user"],
                 },
             )
+    memory_block = ""
+    if effective_user:
+        mem = accounts.memory_for(effective_user)
+        lines = [item.get("text", "") for item in mem.get("items", [])[-6:]]
+        if mem.get("summary"):
+            lines.insert(0, "ملخص سابق: " + mem["summary"][:400])
+        if lines:
+            memory_block = "\n\n[ذاكرة المستخدم]\n" + "\n".join(lines)[:1200]
+    if memory_block:
+        message = message + memory_block
     try:
         result = await asyncio.wait_for(agent.run(message, req.history[-20:]), timeout=75)
     except asyncio.TimeoutError:
@@ -267,6 +277,9 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
         return JSONResponse(status_code=500, content={"error": "agent_failed"})
     if not str(result.get("reply") or "").strip():
         return JSONResponse(status_code=502, content={"error": "empty_reply"})
+    if effective_user:
+        tools = ",".join(result.get("tools_used") or [])[:60]
+        accounts.add_memory(effective_user, f"طلب: {req.message.strip()[:90]}" + (f" (أدوات: {tools})" if tools else ""))
     return JSONResponse(content=result)
 
 
@@ -344,6 +357,67 @@ async def upload_file(req: UploadIn, request: Request) -> Dict[str, Any]:
         "chars": len(text),
         "text": text[:12000],
     }
+
+
+@app.get("/api/memory")
+def get_memory(user_id: str = Query(default=""), request: Request = None) -> Dict[str, Any]:
+    return accounts.memory_for(user_id)
+
+
+@app.post("/api/memory/clear")
+def clear_memory(req: DeleteAccountRequest, request: Request) -> Dict[str, Any]:
+    payload = authlib.read_token(authlib.bearer(request.headers))
+    if not payload or str(payload.get("sub") or "") != req.user_id:
+        raise HTTPException(status_code=401, detail="token_required")
+    accounts.clear_memory(req.user_id)
+    return {"cleared": True}
+
+
+@app.post("/api/agent/stream")
+async def agent_stream(req: AgentRequest, request: Request):
+    """Server-sent events: the answer arrives in chunks the app appends live."""
+    from fastapi.responses import StreamingResponse
+
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _rate_limited(ip):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    token_user = ""
+    raw_token = authlib.bearer(request.headers)
+    if raw_token:
+        payload = authlib.read_token(raw_token)
+        if not payload:
+            raise HTTPException(status_code=401, detail="bad_token")
+        token_user = str(payload.get("sub") or "")
+    effective_user = token_user
+    if effective_user:
+        gate = accounts.check_and_count(effective_user)
+        if not gate["allowed"]:
+            raise HTTPException(status_code=402, detail="daily_limit")
+
+    async def events():
+        import json as _json
+
+        message = req.message.strip()
+        if effective_user:
+            mem = accounts.memory_for(effective_user)
+            lines = [item.get("text", "") for item in mem.get("items", [])[-6:]]
+            if lines:
+                message = message + "\n\n[ذاكرة المستخدم]\n" + "\n".join(lines)[:1200]
+        try:
+            result = await asyncio.wait_for(agent.run(message, req.history[-20:]), timeout=75)
+        except Exception:
+            yield "data: " + _json.dumps({"error": "agent_failed"}, ensure_ascii=False) + "\n\n"
+            return
+        reply = str(result.get("reply") or "")
+        yield "data: " + _json.dumps({"meta": {"mode": result.get("mode"), "model": result.get("model"), "tools": result.get("tools_used") or []}}, ensure_ascii=False) + "\n\n"
+        for chunk in [reply[i:i + 24] for i in range(0, len(reply), 24)]:
+            yield "data: " + _json.dumps({"delta": chunk}, ensure_ascii=False) + "\n\n"
+            await asyncio.sleep(0.02)
+        yield "data: " + _json.dumps({"done": True, "sources": result.get("sources") or [], "steps": result.get("steps") or []}, ensure_ascii=False) + "\n\n"
+        if effective_user:
+            accounts.add_memory(effective_user, "طلب: " + req.message.strip()[:90])
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/api/plans")

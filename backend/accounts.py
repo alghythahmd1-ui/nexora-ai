@@ -320,6 +320,45 @@ class Accounts:
             self._flush()
             return existed
 
+    # ------------------------------------------------------------- memory
+    MEMORY_KEEP = 12
+
+    def add_memory(self, user_id: str, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return
+            memory = user.setdefault("memory", {"items": [], "summary": ""})
+            memory["items"].append({"at": _now(), "text": text[:300]})
+            if len(memory["items"]) > self.MEMORY_KEEP:
+                older = memory["items"][:-self.MEMORY_KEEP]
+                memory["items"] = memory["items"][-self.MEMORY_KEEP:]
+                tail = " · ".join(item["text"][:60] for item in older[-6:])
+                summary = (memory.get("summary") or "").strip()
+                memory["summary"] = ((summary + " · ") if summary else "")[-900:] + tail[:300]
+            self._flush()
+
+    def memory_for(self, user_id: str) -> Dict[str, Any]:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return {"summary": "", "items": []}
+            memory = user.get("memory") or {}
+            return {
+                "summary": memory.get("summary", ""),
+                "items": list(memory.get("items") or []),
+            }
+
+    def clear_memory(self, user_id: str) -> None:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is not None:
+                user["memory"] = {"items": [], "summary": ""}
+                self._flush()
+
     def provider_keys(self) -> Dict[str, str]:
         with self._lock:
             return dict(self._data["settings"].get("providers") or {})
