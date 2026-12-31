@@ -51,7 +51,8 @@ jobs:
           DEFINE="API_BASE_URL=${{ vars.API_BASE_URL || 'http://10.0.2.2:8000' }}"
           flutter build apk --release --dart-define="$DEFINE"
           flutter build apk --release --split-per-abi --dart-define="$DEFINE"
-          ls -la build/app/outputs/flutter-apk/*.apk
+          flutter build appbundle --release --dart-define="$DEFINE"
+          ls -la build/app/outputs/flutter-apk/*.apk build/app/outputs/bundle/release/*.aab
 
       - name: Sign with the release keystore and verify
         env:
@@ -79,6 +80,11 @@ jobs:
             echo "--- alignment and structure"
             python3 tools/check_apk.py "$f"
           done
+          AAB="$(ls build/app/outputs/bundle/release/*.aab)"
+          echo "=================== $AAB (Play Store)"
+          jarsigner -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+            -sigalg SHA256withRSA -digestalg SHA-256 "$AAB" nexora
+          jarsigner -verify -verbose:summary "$AAB" | tail -5
 
       - name: Keep the APKs
         uses: actions/upload-artifact@v4
@@ -108,3 +114,9 @@ jobs:
             gh release create apk-latest --title "NEXORA AI APK" --notes-file /tmp/notes.md --target "$GITHUB_SHA"
           gh release edit apk-latest --notes-file /tmp/notes.md
           gh release upload apk-latest nexora-ai.apk nexora-ai-arm64.apk nexora-ai-arm32.apk --clobber
+          cp ../bundle/release/*.aab nexora-ai.aab 2>/dev/null || true
+          if [ -f nexora-ai.aab ]; then
+            echo "\`nexora-ai.aab\` - $(stat -c%s nexora-ai.aab) bytes - sha256 $(sha256sum nexora-ai.aab | cut -d' ' -f1)" >> /tmp/notes.md
+            gh release edit apk-latest --notes-file /tmp/notes.md
+            gh release upload apk-latest nexora-ai.aab --clobber
+          fi
