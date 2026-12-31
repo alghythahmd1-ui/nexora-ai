@@ -8,6 +8,7 @@ or from inside backend/:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import tempfile
@@ -68,11 +69,29 @@ agent = Agent(ctx, approvals, settings)
 app = FastAPI(title=f"{settings.app_name} API", version=settings.version)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[o for o in (os.getenv("CORS_ORIGINS", "") or "").split(",") if o.strip()],
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "X-Nexora-Admin-Key", "Authorization"],
 )
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    if request.url.path.startswith("/admin"):
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+        )
+    return response
+
 
 _hits: Dict[str, Deque[float]] = defaultdict(deque)
 
@@ -85,6 +104,19 @@ def _rate_limited(ip: str) -> bool:
     while bucket and now - bucket[0] > 60:
         bucket.popleft()
     if len(bucket) >= settings.rate_limit_per_minute:
+        return True
+    bucket.append(now)
+    return False
+
+
+def _key_limited(key: str, limit: int, window: int = 60) -> bool:
+    if limit <= 0:
+        return False
+    now = time.monotonic()
+    bucket = _hits["k:" + key]
+    while bucket and now - bucket[0] > window:
+        bucket.popleft()
+    if len(bucket) >= limit:
         return True
     bucket.append(now)
     return False
@@ -121,7 +153,7 @@ def _admin_guard(key: Optional[str]) -> None:
     expected = settings.admin_key
     if not expected:
         raise HTTPException(status_code=503, detail="admin_not_configured")
-    if not key or key != expected:
+    if not key or not hmac.compare_digest(str(key), str(expected)):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -174,6 +206,8 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
     if not message:
         return JSONResponse(status_code=422, content={"error": "empty_message"})
     if req.user_id:
+        if _key_limited("agent:" + req.user_id, 30):
+            return JSONResponse(status_code=429, content={"error": "rate_limited", "message": "بتبعت بسرعة زيادة. استنى شوية وجرب تاني."})
         gate = accounts.check_and_count(req.user_id)
         if not gate["allowed"]:
             reason = gate["reason"]
@@ -200,7 +234,10 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
 
 
 @app.post("/api/auth/register")
-def auth_register(req: RegisterRequest) -> Dict[str, Any]:
+def auth_register(req: RegisterRequest, request: Request) -> Dict[str, Any]:
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("register:" + ip, 10):
+        raise HTTPException(status_code=429, detail="rate_limited")
     return {"user": accounts.register(req.device_id or "", req.name or "")}
 
 
@@ -227,7 +264,12 @@ def plans() -> Dict[str, Any]:
 
 
 @app.post("/api/payment/request")
-def payment_request(req: PaymentRequestIn) -> Dict[str, Any]:
+def payment_request(req: PaymentRequestIn, request: Request) -> Dict[str, Any]:
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("pay:" + ip, 5):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    if len(req.image or "") > 400000:
+        raise HTTPException(status_code=413, detail="image_too_large")
     try:
         return {"payment": accounts.request_payment(req.user_id, req.method, req.note, req.amount, req.image)}
     except ValueError:

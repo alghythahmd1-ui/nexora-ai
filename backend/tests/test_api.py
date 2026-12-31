@@ -144,9 +144,18 @@ def test_create_project_scaffold(client):
     assert "main.py" in result["result"]["files"]
 
 
-def test_cors_preflight(client):
+def test_cors_preflight_is_closed_to_unknown_origins(client):
+    """CORS is same-origin only unless CORS_ORIGINS names a source on purpose."""
     response = client.options(
         "/api/agent/run",
-        headers={"Origin": "http://localhost", "Access-Control-Request-Method": "POST"},
+        headers={"Origin": "http://evil.example", "Access-Control-Request-Method": "POST"},
     )
-    assert response.status_code in (200, 204)
+    assert response.status_code in (400, 403)
+    assert response.headers.get("access-control-allow-origin") is None
+
+
+def test_security_headers(client):
+    response = client.get("/health")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "strict-transport-security" in response.headers
