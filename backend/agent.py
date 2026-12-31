@@ -5,7 +5,7 @@ import asyncio
 import json
 import re
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -37,17 +37,33 @@ class Agent:
         self.approvals = approvals
         self.settings = settings
         self._model: str | None = settings.ai_model or None
+        self._candidates: List[str] = []
         self._model_checked = False
 
     # ------------------------------------------------------------- model
-    async def _resolve_model(self) -> str | None:
+    PREFERRED_MODELS = [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-flash-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-1.5-flash",
+        "gemini-2.5-pro",
+        "gemini-1.5-pro",
+    ]
+    MODEL_EXCLUDE = (
+        "tts", "image", "audio", "live", "embedding", "aqa",
+        "learnlm", "veo", "imagen", "gemma", "thinking", "vision",
+    )
+
+    async def _resolve_models(self) -> List[str]:
+        """Ordered list of chat models this key can actually use with tools."""
         if self._model:
-            return self._model
+            return [self._model]
         if self._model_checked:
-            return None
+            return self._candidates
         self._model_checked = True
         if not self.settings.ai_enabled:
-            return None
+            return []
         try:
             async with httpx.AsyncClient(timeout=20) as client:
                 response = await client.get(
@@ -56,22 +72,31 @@ class Agent:
                 )
             if response.status_code != 200:
                 self.ctx.store.log_error("agent.models", f"HTTP {response.status_code}: {response.text[:200]}")
-                return None
+                return []
             models = response.json().get("models", [])
         except Exception as exc:
             self.ctx.store.log_error("agent.models", f"{type(exc).__name__}: {exc}")
-            return None
+            return []
 
         usable = [
             m.get("name", "").split("/")[-1]
             for m in models
             if "generateContent" in (m.get("supportedGenerationMethods") or [])
         ]
-        if not usable:
-            return None
-        preferred = [m for m in usable if "flash" in m and "vision" not in m and "embedding" not in m]
-        self._model = (preferred or usable)[0]
-        return self._model
+        clean = [m for m in usable if not any(word in m.lower() for word in self.MODEL_EXCLUDE)]
+        ordered: List[str] = []
+        for name in self.PREFERRED_MODELS:
+            if name in clean and name not in ordered:
+                ordered.append(name)
+        for name in clean:
+            if name not in ordered and name.startswith("gemini-"):
+                ordered.append(name)
+        for name in clean:
+            if name not in ordered:
+                ordered.append(name)
+        self._candidates = ordered[:4]
+        self._model = self._candidates[0] if self._candidates else None
+        return self._candidates
 
     # -------------------------------------------------------------- plan
     async def plan(self, message: str) -> List[str]:
@@ -92,9 +117,23 @@ class Agent:
 
     # ------------------------------------------------------------ gemini
     async def _gemini(self, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
-        model = await self._resolve_model()
-        if not model:
+        models = await self._resolve_models()
+        if not models:
             raise RuntimeError("no model available")
+        last: Optional[Exception] = None
+        for model in models:
+            try:
+                return await self._gemini_with(model, message, history)
+            except RuntimeError as exc:
+                text = str(exc)
+                if "HTTP 400" in text or "HTTP 404" in text:
+                    last = exc
+                    self.ctx.store.log_error("agent.model_retry", f"{model}: {text[:160]}")
+                    continue
+                raise
+        raise last or RuntimeError("no model available")
+
+    async def _gemini_with(self, model: str, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         contents: List[Dict[str, Any]] = []
         for item in history[-12:]:
