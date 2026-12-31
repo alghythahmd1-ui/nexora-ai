@@ -215,9 +215,9 @@ class _AdminPageState extends State<AdminPage> {
               if (!loading && overview.isNotEmpty) ...[
                 Row(
                   children: [
-                    _stat('المهام', '${_statValue("tasks")}'),
-                    _stat('الموافقات', '${pending.length}'),
-                    _stat('الأخطاء', '${errors.length}'),
+                    _stat('المهام', _statValue("tasks")),
+                    _stat('الموافقات', pending.length.toString()),
+                    _stat('الأخطاء', errors.length.toString()),
                   ],
                 ),
                 const SizedBox(height: 10),
