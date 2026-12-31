@@ -1,0 +1,240 @@
+"""Accounts, plans and manual payments.
+
+Free plan: a daily message limit. Pro plan: unlimited, unlocked by the owner
+approving a manual payment (Vodafone Cash / USDT) from the admin panel.
+Everything is stored in one JSON file next to the memory store, so it runs on
+any free host.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+DEFAULT_SETTINGS = {
+    "free_daily_limit": 10,
+    "pro_price": 100,
+    "currency": "EGP",
+    "pro_days": 30,
+    "payment_methods": ["فودافون كاش", "USDT"],
+}
+
+
+class Accounts:
+    """Users, plans and payment requests in one JSON file."""
+
+    def __init__(self, data_dir: Path):
+        self.dir = Path(data_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.path = self.dir / "accounts.json"
+        self._lock = threading.Lock()
+        self._data = self._load()
+
+    # ------------------------------------------------------------------ io
+    def _empty(self) -> Dict[str, Any]:
+        return {"users": {}, "payments": [], "settings": dict(DEFAULT_SETTINGS)}
+
+    def _load(self) -> Dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("bad root")
+        except (OSError, ValueError):
+            return self._empty()
+        base = self._empty()
+        base.update({k: v for k, v in data.items() if k in base})
+        base["settings"] = {**DEFAULT_SETTINGS, **(base.get("settings") or {})}
+        return base
+
+    def _flush(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    # --------------------------------------------------------------- users
+    def settings(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._data["settings"])
+
+    def update_settings(self, **changes: Any) -> Dict[str, Any]:
+        with self._lock:
+            for key in ("free_daily_limit", "pro_price", "pro_days"):
+                if key in changes and changes[key] is not None:
+                    try:
+                        self._data["settings"][key] = max(0, int(changes[key]))
+                    except (TypeError, ValueError):
+                        pass
+            if changes.get("currency"):
+                self._data["settings"]["currency"] = str(changes["currency"])[:8]
+            if changes.get("payment_methods"):
+                methods = [str(m)[:40] for m in changes["payment_methods"] if str(m).strip()]
+                if methods:
+                    self._data["settings"]["payment_methods"] = methods
+            self._flush()
+            return dict(self._data["settings"])
+
+    def register(self, device_id: str, name: str = "") -> Dict[str, Any]:
+        device_id = (device_id or "").strip()[:80]
+        with self._lock:
+            if not device_id:
+                device_id = "u-" + uuid.uuid4().hex[:12]
+            user = self._data["users"].get(device_id)
+            if user is None:
+                user = {
+                    "id": device_id,
+                    "name": (name or "").strip()[:60] or "مستخدم",
+                    "plan": "free",
+                    "pro_until": 0.0,
+                    "day": _today(),
+                    "used_today": 0,
+                    "created_at": _now(),
+                }
+                self._data["users"][device_id] = user
+            elif name.strip():
+                user["name"] = name.strip()[:60]
+            self._flush()
+            return self.public(user)
+
+    def public(self, user: Dict[str, Any]) -> Dict[str, Any]:
+        """User view: never leaks other users or payment internals."""
+        settings = self._data["settings"]
+        now = time.time()
+        pro = user.get("plan") == "pro" and float(user.get("pro_until") or 0) > now
+        used = int(user.get("used_today") or 0) if user.get("day") == _today() else 0
+        return {
+            "id": user["id"],
+            "name": user.get("name", "مستخدم"),
+            "plan": "pro" if pro else "free",
+            "pro_until": user.get("pro_until", 0) if pro else 0,
+            "used_today": used,
+            "daily_limit": 0 if pro else int(settings["free_daily_limit"]),
+            "pro_price": settings["pro_price"],
+            "currency": settings["currency"],
+            "payment_methods": settings["payment_methods"],
+        }
+
+    def get(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            return self.public(user) if user else None
+
+    def check_and_count(self, user_id: str) -> Dict[str, Any]:
+        """Returns {allowed, reason, user}. Counts one message for free users."""
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return {"allowed": False, "reason": "unknown_user", "user": None}
+            now = time.time()
+            pro = user.get("plan") == "pro" and float(user.get("pro_until") or 0) > now
+            if user.get("day") != _today():
+                user["day"] = _today()
+                user["used_today"] = 0
+            if pro:
+                self._flush()
+                return {"allowed": True, "reason": "", "user": self.public(user)}
+            limit = int(self._data["settings"]["free_daily_limit"])
+            if int(user.get("used_today") or 0) >= limit:
+                return {"allowed": False, "reason": "daily_limit", "user": self.public(user)}
+            user["used_today"] = int(user.get("used_today") or 0) + 1
+            self._flush()
+            return {"allowed": True, "reason": "", "user": self.public(user)}
+
+    # ------------------------------------------------------------ payments
+    def request_payment(
+        self,
+        user_id: str,
+        method: str,
+        note: str = "",
+        amount: Optional[int] = None,
+        image: str = "",
+    ) -> Dict[str, Any]:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                raise ValueError("unknown_user")
+            settings = self._data["settings"]
+            item = {
+                "id": "pay-" + uuid.uuid4().hex[:10],
+                "user_id": user["id"],
+                "user_name": user.get("name", ""),
+                "method": (method or "").strip()[:40],
+                "amount": int(amount or settings["pro_price"]),
+                "currency": settings["currency"],
+                "note": (note or "").strip()[:300],
+                "image": (image or "")[:400000],
+                "status": "pending",
+                "created_at": _now(),
+            }
+            self._data["payments"].insert(0, item)
+            del self._data["payments"][100:]
+            self._flush()
+            return {k: v for k, v in item.items() if k != "image"} | {"has_image": bool(item["image"])}
+
+    def payments(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            out = []
+            for item in self._data["payments"][:limit]:
+                row = {k: v for k, v in item.items() if k != "image"}
+                row["has_image"] = bool(item.get("image"))
+                out.append(row)
+            return out
+
+    def payment_image(self, payment_id: str) -> str:
+        with self._lock:
+            for item in self._data["payments"]:
+                if item["id"] == payment_id:
+                    return item.get("image") or ""
+            return ""
+
+    def decide_payment(self, payment_id: str, approve: bool) -> Dict[str, Any]:
+        with self._lock:
+            item = next((p for p in self._data["payments"] if p["id"] == payment_id), None)
+            if item is None:
+                raise KeyError(payment_id)
+            if item["status"] != "pending":
+                return {"id": payment_id, "status": item["status"], "already": True}
+            item["status"] = "approved" if approve else "rejected"
+            item["decided_at"] = _now()
+            user = self._data["users"].get(item["user_id"])
+            if approve and user is not None:
+                days = int(self._data["settings"].get("pro_days") or 30)
+                base = max(float(user.get("pro_until") or 0), time.time())
+                user["pro_until"] = base + days * 86400
+                user["plan"] = "pro"
+            self._flush()
+            return {
+                "id": payment_id,
+                "status": item["status"],
+                "user": self.public(user) if user else None,
+            }
+
+    def stats(self) -> Dict[str, Any]:
+        with self._lock:
+            users = list(self._data["users"].values())
+            now = time.time()
+            pro = sum(
+                1
+                for u in users
+                if u.get("plan") == "pro" and float(u.get("pro_until") or 0) > now
+            )
+            pending = sum(1 for p in self._data["payments"] if p.get("status") == "pending")
+            return {
+                "users": len(users),
+                "pro": pro,
+                "free": len(users) - pro,
+                "pending_payments": pending,
+                "settings": dict(self._data["settings"]),
+            }

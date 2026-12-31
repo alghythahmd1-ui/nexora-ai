@@ -25,6 +25,7 @@ try:  # package import (uvicorn backend.main:app)
     from .admin import PANEL_HTML
     from .agent import Agent
     from .config import settings
+    from .accounts import Accounts
     from .memory import Store
     from .permissions import Approvals
     from .tools import TOOLS, Context, execute as execute_tool
@@ -32,7 +33,8 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from admin import PANEL_HTML  # type: ignore
     from agent import Agent  # type: ignore
     from config import settings  # type: ignore
-    from memory import Store  # type: ignore
+    from memory import Store
+    from accounts import Accounts  # type: ignore
     from permissions import Approvals  # type: ignore
     from tools import TOOLS, Context, execute as execute_tool  # type: ignore
 
@@ -56,6 +58,7 @@ def _resolve_data_dir() -> Path:
 
 DATA_DIR = _resolve_data_dir()
 store = Store(DATA_DIR)
+accounts = Accounts(DATA_DIR)
 workspace = DATA_DIR / "workspace"
 workspace.mkdir(parents=True, exist_ok=True)
 ctx = Context(workspace, store, settings)
@@ -90,6 +93,28 @@ def _rate_limited(ip: str) -> bool:
 class AgentRequest(BaseModel):
     message: str = Field(min_length=1, max_length=6000)
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
+    user_id: Optional[str] = Field(default=None, max_length=80)
+
+
+class RegisterRequest(BaseModel):
+    device_id: Optional[str] = Field(default=None, max_length=80)
+    name: Optional[str] = Field(default=None, max_length=60)
+
+
+class PaymentRequestIn(BaseModel):
+    user_id: str = Field(min_length=1, max_length=80)
+    method: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=300)
+    amount: Optional[int] = Field(default=None, ge=0, le=100000)
+    image: str = Field(default="", max_length=400000)
+
+
+class SettingsIn(BaseModel):
+    free_daily_limit: Optional[int] = Field(default=None, ge=0, le=10000)
+    pro_price: Optional[int] = Field(default=None, ge=0, le=100000)
+    pro_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    currency: Optional[str] = Field(default=None, max_length=8)
+    payment_methods: Optional[List[str]] = Field(default=None, max_length=6)
 
 
 def _admin_guard(key: Optional[str]) -> None:
@@ -148,6 +173,20 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
     message = req.message.strip()
     if not message:
         return JSONResponse(status_code=422, content={"error": "empty_message"})
+    if req.user_id:
+        gate = accounts.check_and_count(req.user_id)
+        if not gate["allowed"]:
+            reason = gate["reason"]
+            if reason == "unknown_user":
+                return JSONResponse(status_code=401, content={"error": "unknown_user"})
+            return JSONResponse(
+                status_code=402,
+                content={
+                    "error": "daily_limit",
+                    "message": "خلصت رسايل النهاردة في الخطة المجانية. رقّي لبرو وكمل من غير حدود.",
+                    "user": gate["user"],
+                },
+            )
     try:
         result = await asyncio.wait_for(agent.run(message, req.history[-20:]), timeout=75)
     except asyncio.TimeoutError:
@@ -158,6 +197,71 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
     if not str(result.get("reply") or "").strip():
         return JSONResponse(status_code=502, content={"error": "empty_reply"})
     return JSONResponse(content=result)
+
+
+@app.post("/api/auth/register")
+def auth_register(req: RegisterRequest) -> Dict[str, Any]:
+    return {"user": accounts.register(req.device_id or "", req.name or "")}
+
+
+@app.get("/api/me")
+def me(user_id: str = Query(default="")) -> Dict[str, Any]:
+    user = accounts.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="unknown_user")
+    return {"user": user}
+
+
+@app.get("/api/plans")
+def plans() -> Dict[str, Any]:
+    settings_row = accounts.settings()
+    return {
+        "free": {"daily_limit": settings_row["free_daily_limit"]},
+        "pro": {
+            "price": settings_row["pro_price"],
+            "currency": settings_row["currency"],
+            "days": settings_row["pro_days"],
+        },
+        "payment_methods": settings_row["payment_methods"],
+    }
+
+
+@app.post("/api/payment/request")
+def payment_request(req: PaymentRequestIn) -> Dict[str, Any]:
+    try:
+        return {"payment": accounts.request_payment(req.user_id, req.method, req.note, req.amount, req.image)}
+    except ValueError:
+        raise HTTPException(status_code=404, detail="unknown_user")
+
+
+@app.get("/api/admin/payments")
+def admin_payments(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"payments": accounts.payments(50), "stats": accounts.stats()}
+
+
+@app.get("/api/admin/payments/{payment_id}/image")
+def admin_payment_image(payment_id: str, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> JSONResponse:
+    _admin_guard(x_nexora_admin_key or key)
+    return JSONResponse(content={"image": accounts.payment_image(payment_id)})
+
+
+@app.post("/api/admin/payments/{payment_id}/{decision}")
+def admin_payment_decide(payment_id: str, decision: str, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> JSONResponse:
+    _admin_guard(x_nexora_admin_key or key)
+    if decision not in ("approve", "reject"):
+        raise HTTPException(status_code=422, detail="bad_decision")
+    try:
+        result = accounts.decide_payment(payment_id, decision == "approve")
+    except KeyError:
+        raise HTTPException(status_code=404, detail="unknown_payment")
+    return JSONResponse(content=result)
+
+
+@app.post("/api/admin/settings")
+def admin_settings(req: SettingsIn, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"settings": accounts.update_settings(**req.model_dump())}
 
 
 @app.get("/admin", response_class=HTMLResponse)
