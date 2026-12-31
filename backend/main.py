@@ -214,12 +214,17 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
     if not message:
         return JSONResponse(status_code=422, content={"error": "empty_message"})
     token_user = ""
-    payload = authlib.read_token(authlib.bearer(request.headers))
-    if payload:
+    raw_token = authlib.bearer(request.headers)
+    if raw_token:
+        payload = authlib.read_token(raw_token)
+        if not payload:
+            return JSONResponse(status_code=401, content={"error": "bad_token"})
         token_user = str(payload.get("sub") or "")
-    effective_user = token_user or (req.user_id or "")
-    if req.user_id and token_user and token_user != req.user_id:
+    if req.user_id and not token_user:
+        return JSONResponse(status_code=401, content={"error": "token_required"})
+    if req.user_id and token_user != req.user_id:
         return JSONResponse(status_code=403, content={"error": "user_mismatch"})
+    effective_user = token_user
     if effective_user:
         if _key_limited("agent:" + effective_user, 30):
             return JSONResponse(status_code=429, content={"error": "rate_limited", "message": "بتبعت بسرعة زيادة. استنى شوية وجرب تاني."})
