@@ -27,6 +27,7 @@ try:  # package import (uvicorn backend.main:app)
     from .agent import Agent
     from .config import settings
     from .accounts import Accounts
+    from . import auth as authlib
     from .memory import Store
     from .permissions import Approvals
     from .tools import TOOLS, Context, execute as execute_tool
@@ -131,6 +132,12 @@ class AgentRequest(BaseModel):
 class RegisterRequest(BaseModel):
     device_id: Optional[str] = Field(default=None, max_length=80)
     name: Optional[str] = Field(default=None, max_length=60)
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class PaymentRequestIn(BaseModel):
@@ -205,10 +212,17 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
     message = req.message.strip()
     if not message:
         return JSONResponse(status_code=422, content={"error": "empty_message"})
-    if req.user_id:
-        if _key_limited("agent:" + req.user_id, 30):
+    token_user = ""
+    payload = authlib.read_token(authlib.bearer(request.headers))
+    if payload:
+        token_user = str(payload.get("sub") or "")
+    effective_user = token_user or (req.user_id or "")
+    if req.user_id and token_user and token_user != req.user_id:
+        return JSONResponse(status_code=403, content={"error": "user_mismatch"})
+    if effective_user:
+        if _key_limited("agent:" + effective_user, 30):
             return JSONResponse(status_code=429, content={"error": "rate_limited", "message": "بتبعت بسرعة زيادة. استنى شوية وجرب تاني."})
-        gate = accounts.check_and_count(req.user_id)
+        gate = accounts.check_and_count(effective_user)
         if not gate["allowed"]:
             reason = gate["reason"]
             if reason == "unknown_user":
@@ -238,7 +252,23 @@ def auth_register(req: RegisterRequest, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
     if _key_limited("register:" + ip, 10):
         raise HTTPException(status_code=429, detail="rate_limited")
-    return {"user": accounts.register(req.device_id or "", req.name or "")}
+    user = accounts.register(req.device_id or "", req.name or "")
+    if req.password:
+        accounts.set_password(user["id"], req.password)
+        user = accounts.get(user["id"]) or user
+    return {"user": user, "token": authlib.issue_token(user["id"])}
+
+
+@app.post("/api/auth/login")
+def auth_login(req: LoginRequest, request: Request) -> Dict[str, Any]:
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("login:" + ip, 10):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    result = accounts.login(req.device_id, req.password)
+    if not result["ok"]:
+        status = 423 if result["reason"] == "locked" else 401
+        raise HTTPException(status_code=status, detail=result["reason"])
+    return {"user": result["user"], "token": authlib.issue_token(result["user"]["id"])}
 
 
 @app.get("/api/me")

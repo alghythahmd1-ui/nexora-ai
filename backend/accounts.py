@@ -135,6 +135,48 @@ class Accounts:
             self._flush()
             return dict(self._data["settings"])
 
+    def set_password(self, user_id: str, password: str) -> bool:
+        try:
+            from auth import hash_password as _hash
+        except ImportError:  # package import
+            from .auth import hash_password as _hash
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return False
+            user["password"] = _hash(password)
+            user["failures"] = 0
+            user["locked_until"] = 0
+            self._flush()
+            return True
+
+    def login(self, user_id: str, password: str) -> Dict[str, Any]:
+        """Returns {ok, reason, user}. Locks for 10 minutes after 8 failures."""
+        try:
+            from auth import verify_password as _verify
+        except ImportError:  # package import
+            from .auth import verify_password as _verify
+
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return {"ok": False, "reason": "unknown_user", "user": None}
+            if float(user.get("locked_until") or 0) > time.time():
+                return {"ok": False, "reason": "locked", "user": None}
+            if not user.get("password"):
+                return {"ok": False, "reason": "no_password", "user": None}
+            if not _verify(password, user["password"]):
+                user["failures"] = int(user.get("failures") or 0) + 1
+                if user["failures"] >= 8:
+                    user["locked_until"] = time.time() + 600
+                    user["failures"] = 0
+                self._flush()
+                return {"ok": False, "reason": "bad_password", "user": None}
+            user["failures"] = 0
+            user["locked_until"] = 0
+            self._flush()
+            return {"ok": True, "reason": "", "user": self.public(user)}
+
     def register(self, device_id: str, name: str = "") -> Dict[str, Any]:
         device_id = (device_id or "").strip()[:80]
         with self._lock:
