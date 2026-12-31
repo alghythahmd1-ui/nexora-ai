@@ -196,7 +196,7 @@ class NexoraApi {
 
     final response = await _client.send(request).timeout(const Duration(seconds: 90));
     if (response.statusCode != 200) {
-      throw NexoraHttpException(response.statusCode);
+      throw NexoraHttpException(response.statusCode, 'stream_failed', '');
     }
 
     final buffer = StringBuffer();
