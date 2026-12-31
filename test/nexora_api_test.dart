@@ -10,6 +10,14 @@ NexoraApi apiWith(MockClientHandler handler) => NexoraApi(
       client: MockClient(handler),
     );
 
+/// http.Response encodes a String body as latin1, which cannot hold Arabic.
+/// Build the payload as UTF-8 bytes instead, exactly like the real server.
+http.Response jsonResponse(Object body, [int status = 200]) => http.Response.bytes(
+      utf8.encode(jsonEncode(body)),
+      status,
+      headers: const {'content-type': 'application/json; charset=utf-8'},
+    );
+
 void main() {
   test('normalizeBaseUrl adds a scheme and drops slashes', () {
     expect(NexoraApi.normalizeBaseUrl('  example.com/  '), 'https://example.com');
@@ -21,10 +29,7 @@ void main() {
   test('health parses the payload', () async {
     final api = apiWith((request) async {
       expect(request.url.path, '/health');
-      return http.Response(
-        jsonEncode({'ok': true, 'app': 'NEXORA AI', 'mode': 'demo'}),
-        200,
-      );
+      return jsonResponse({'ok': true, 'app': 'NEXORA AI', 'mode': 'demo'});
     });
     final info = await api.health();
     expect(info.ok, isTrue);
@@ -35,14 +40,11 @@ void main() {
     late Map<String, dynamic> sent;
     final api = apiWith((request) async {
       sent = jsonDecode(request.body) as Map<String, dynamic>;
-      return http.Response(
-        jsonEncode({
-          'reply': 'الناتج: 100',
-          'steps': ['خطوة أولى', 42],
-          'mode': 'demo',
-        }),
-        200,
-      );
+      return jsonResponse({
+        'reply': 'الناتج: 100',
+        'steps': ['خطوة أولى', 42],
+        'mode': 'demo',
+      });
     });
 
     final reply = await api.runAgent(
@@ -60,10 +62,7 @@ void main() {
   });
 
   test('non-2xx becomes NexoraHttpException', () async {
-    final api = apiWith((_) async => http.Response(
-          jsonEncode({'error': 'rate_limited'}),
-          429,
-        ));
+    final api = apiWith((_) async => jsonResponse({'error': 'rate_limited'}, 429));
     expect(
       () => api.runAgent(message: 'x'),
       throwsA(isA<NexoraHttpException>()
@@ -73,7 +72,9 @@ void main() {
   });
 
   test('bad body becomes NexoraFormatException', () async {
-    final api = apiWith((_) async => http.Response('<html>oops</html>', 200));
+    final api = apiWith(
+      (_) async => http.Response.bytes(utf8.encode('<html>oops</html>'), 200),
+    );
     expect(
       () => api.runAgent(message: 'x'),
       throwsA(isA<NexoraFormatException>()),
@@ -81,9 +82,7 @@ void main() {
   });
 
   test('empty reply becomes NexoraFormatException', () async {
-    final api = apiWith(
-      (_) async => http.Response(jsonEncode({'reply': '   '}), 200),
-    );
+    final api = apiWith((_) async => jsonResponse({'reply': '   '}));
     expect(
       () => api.runAgent(message: 'x'),
       throwsA(isA<NexoraFormatException>()),
