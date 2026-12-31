@@ -305,6 +305,9 @@ class _HomePageState extends State<HomePage> {
               const Text('اسأل، ابحث، أو خلّيني أنفّذ مهمة — ومع كل رد هتلاقي المصادر.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: kNxMuted)),
+              const SizedBox(height: 6),
+              Text(kNxVersionLabel,
+                  style: const TextStyle(fontSize: 10, color: kNxMuted)),
               const SizedBox(height: 22),
               Wrap(
                 spacing: 8,
@@ -549,7 +552,7 @@ class _HomePageState extends State<HomePage> {
                         children: [
                           const Text('NEXORA AI',
                               style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 1)),
-                          Text(session.name, style: const TextStyle(fontSize: 11, color: kNxMuted)),
+                          Text('${session.name} · v$kNxVersion', style: const TextStyle(fontSize: 11, color: kNxMuted)),
                         ],
                       ),
                     ),

@@ -259,9 +259,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
               ]),
-              const Center(
-                child: Text('NEXORA AI · نسخة 0.4.0',
-                    style: TextStyle(fontSize: 11, color: kNxMuted)),
+              Center(
+                child: Text('NEXORA AI · $kNxVersionLabel',
+                    style: const TextStyle(fontSize: 11, color: kNxMuted)),
               ),
             ],
           ),
