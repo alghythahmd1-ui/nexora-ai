@@ -41,22 +41,35 @@ class Agent:
         self._model_checked = False
 
     # ------------------------------------------------------------- model
-    PREFERRED_MODELS = [
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-flash-latest",
-        "gemini-2.5-flash-lite",
-        "gemini-1.5-flash",
-        "gemini-2.5-pro",
-        "gemini-1.5-pro",
-    ]
+    ALIAS_MODELS = ["gemini-flash-latest", "gemini-pro-latest"]
     MODEL_EXCLUDE = (
         "tts", "image", "audio", "live", "embedding", "aqa",
         "learnlm", "veo", "imagen", "gemma", "thinking", "vision",
     )
 
+    @staticmethod
+    def _version(name: str) -> tuple:
+        m = re.match(r"gemini-(\d+)(?:\.(\d+))?", name or "")
+        return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+    async def _probe(self, client, model: str) -> tuple[bool, str]:
+        try:
+            response = await client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                params={"key": self.settings.ai_key},
+                json={
+                    "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                    "generationConfig": {"maxOutputTokens": 1},
+                },
+            )
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+        if response.status_code == 200:
+            return True, ""
+        return False, f"HTTP {response.status_code}: {response.text[:120]}"
+
     async def _resolve_models(self) -> List[str]:
-        """Ordered list of chat models this key can actually use with tools."""
+        """Ordered list of chat models this key can really use (probed once)."""
         if self._model:
             return [self._model]
         if self._model_checked:
@@ -70,33 +83,36 @@ class Agent:
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     params={"key": self.settings.ai_key, "pageSize": 200},
                 )
-            if response.status_code != 200:
-                self.ctx.store.log_error("agent.models", f"HTTP {response.status_code}: {response.text[:200]}")
-                return []
-            models = response.json().get("models", [])
+                if response.status_code != 200:
+                    self.ctx.store.log_error("agent.models", f"HTTP {response.status_code}: {response.text[:200]}")
+                    return []
+                models = response.json().get("models", [])
+
+                usable = [
+                    m.get("name", "").split("/")[-1]
+                    for m in models
+                    if "generateContent" in (m.get("supportedGenerationMethods") or [])
+                ]
+                clean = [m for m in usable if not any(w in m.lower() for w in self.MODEL_EXCLUDE)]
+                flash = [m for m in clean if "flash" in m.lower()]
+                flash.sort(key=self._version, reverse=True)
+                others = [m for m in clean if m not in flash]
+                others.sort(key=self._version, reverse=True)
+                ordered: List[str] = []
+                for name in self.ALIAS_MODELS + flash + others:
+                    if name in clean and name not in ordered:
+                        ordered.append(name)
+
+                for model in ordered[:5]:
+                    ok, why = await self._probe(client, model)
+                    if ok:
+                        self._model = model
+                        self._candidates = [model] + [m for m in ordered if m != model][:3]
+                        return self._candidates
+                    self.ctx.store.log_error("agent.model_probe", f"{model}: {why}")
         except Exception as exc:
             self.ctx.store.log_error("agent.models", f"{type(exc).__name__}: {exc}")
-            return []
-
-        usable = [
-            m.get("name", "").split("/")[-1]
-            for m in models
-            if "generateContent" in (m.get("supportedGenerationMethods") or [])
-        ]
-        clean = [m for m in usable if not any(word in m.lower() for word in self.MODEL_EXCLUDE)]
-        ordered: List[str] = []
-        for name in self.PREFERRED_MODELS:
-            if name in clean and name not in ordered:
-                ordered.append(name)
-        for name in clean:
-            if name not in ordered and name.startswith("gemini-"):
-                ordered.append(name)
-        for name in clean:
-            if name not in ordered:
-                ordered.append(name)
-        self._candidates = ordered[:4]
-        self._model = self._candidates[0] if self._candidates else None
-        return self._candidates
+        return []
 
     # -------------------------------------------------------------- plan
     async def plan(self, message: str) -> List[str]:
