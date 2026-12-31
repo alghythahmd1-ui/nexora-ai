@@ -53,23 +53,31 @@ jobs:
           flutter build apk --release --split-per-abi --dart-define="$DEFINE"
           ls -la build/app/outputs/flutter-apk/*.apk
 
-      - name: Re-sign every APK with v2 + v3 and verify
+      - name: Sign with the release keystore and verify
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -e
           BT="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/ | sort -V | tail -1)"
-          KS="$HOME/.android/debug.keystore"
-          if [ ! -f "$KS" ]; then
-            mkdir -p "$HOME/.android"
-            keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          KS="$RUNNER_TEMP/nexora-release.keystore"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
           for f in build/app/outputs/flutter-apk/*.apk; do
-            echo "== $f"
+            echo "=================== $f"
             zip -q -d "$f" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" || true
-            "${BT}apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+            "${BT}apksigner" sign --ks "$KS" \
+              --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
               --v2-signing-enabled true --v3-signing-enabled true "$f"
-            "${BT}apksigner" verify -v "$f" | head -5
+            echo "--- apksigner verify"
+            "${BT}apksigner" verify -v --print-certs "$f" | head -9
+            echo "--- manifest guard"
+            "${BT}aapt2" dump xmltree --file AndroidManifest.xml "$f" > /tmp/manifest.txt
+            if grep -Ei "testOnly|debuggable" /tmp/manifest.txt; then
+              echo "::error::manifest contains testOnly or debuggable"
+              exit 1
+            fi
+            echo "--- alignment and structure"
+            python3 tools/check_apk.py "$f"
           done
 
       - name: Keep the APKs
@@ -90,16 +98,13 @@ jobs:
           cp app-arm64-v8a-release.apk nexora-ai-arm64.apk
           cp app-armeabi-v7a-release.apk nexora-ai-arm32.apk
           {
-            echo "أحدث نسخة من تطبيق NEXORA AI"
+            echo "NEXORA AI - Android 16 ready, 16 KB page aligned, signed with the release keystore"
             echo
             for f in nexora-ai.apk nexora-ai-arm64.apk nexora-ai-arm32.apk; do
               echo "\`$f\` - $(stat -c%s "$f") bytes - sha256 $(sha256sum "$f" | cut -d' ' -f1)"
             done
-            echo
-            echo "For most phones use nexora-ai-arm64.apk (smallest)."
           } > /tmp/notes.md
           gh release view apk-latest >/dev/null 2>&1 || \
             gh release create apk-latest --title "NEXORA AI APK" --notes-file /tmp/notes.md --target "$GITHUB_SHA"
           gh release edit apk-latest --notes-file /tmp/notes.md
           gh release upload apk-latest nexora-ai.apk nexora-ai-arm64.apk nexora-ai-arm32.apk --clobber
-          echo "https://github.com/${{ github.repository }}/releases/download/apk-latest/nexora-ai-arm64.apk"
