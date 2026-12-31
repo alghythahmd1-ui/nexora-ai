@@ -260,7 +260,17 @@ class Agent:
                             }
                         ]
                     },
-                    "contents": contents,
+                    "contents": contents
+                    + [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {
+                                    "text": "دي نتائج الأدوات فوق. اكتب دلوقتي الإجابة النهائية للمستخدم بالعربي في نقاط قصيرة، ومعاها روابط المصادر اللي لقيتها. متكتبش خطة ومتقولش هتبحث."
+                                }
+                            ],
+                        }
+                    ],
                     "generationConfig": {"temperature": 0.3, "maxOutputTokens": 3000},
                 }
                 final = await self._call(client, model, final_payload)

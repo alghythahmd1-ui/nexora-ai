@@ -32,6 +32,13 @@ def _words(query: str) -> List[str]:
     return [w for w in re.findall(r"\w+", (query or "").lower()) if len(w) > 2]
 
 
+STOPWORDS = {
+    "latest", "version", "versions", "python", "what", "which", "about", "using",
+    "with", "from", "that", "this", "have", "does", "news", "search", "please",
+    "best", "good", "more", "info", "release", "releases", "update", "updates",
+}
+
+
 def _distinctive(query: str) -> List[str]:
     """Latin/technical or long words: the ones that actually identify the topic."""
     return [w for w in _words(query) if re.search(r"[a-z]", w) or len(w) >= 5]
@@ -183,8 +190,8 @@ async def _github(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]
 async def _pypi(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
     """Latest release of any package the query names (real version facts, no key)."""
     out: List[Dict[str, Any]] = []
-    for token in _distinctive(query)[:3]:
-        if not re.fullmatch(r"[a-zA-Z0-9_.-]{2,40}", token):
+    for token in _distinctive(query)[:4]:
+        if token in STOPWORDS or not re.fullmatch(r"[a-zA-Z0-9_.-]{2,40}", token):
             continue
         try:
             response = await client.get(f"https://pypi.org/pypi/{token}/json")
@@ -213,6 +220,9 @@ async def web_search(query: str, limit: int = 5, timeout: float = 12.0) -> Dict[
     if not query:
         return {"query": query, "results": [], "providers": [], "note": "empty query"}
 
+    latin = [w for w in _distinctive(query) if re.search(r"[a-z]", w) and w not in STOPWORDS]
+    term = " ".join(latin) if latin else query
+
     headers = {"User-Agent": UA, "Accept": "application/json"}
     collected: List[Dict[str, Any]] = []
     used: List[str] = []
@@ -220,11 +230,11 @@ async def web_search(query: str, limit: int = 5, timeout: float = 12.0) -> Dict[
 
     async with httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True) as client:
         for name, call in (
-            ("duckduckgo", _instant_answer(client, query)),
-            ("wikipedia-ar", _wikipedia(client, query, "ar")),
-            ("wikipedia-en", _wikipedia(client, query, "en")),
-            ("stackoverflow", _stackexchange(client, query)),
-            ("github", _github(client, query)),
+            ("duckduckgo", _instant_answer(client, term)),
+            ("wikipedia-ar", _wikipedia(client, term, "ar")),
+            ("wikipedia-en", _wikipedia(client, term, "en")),
+            ("stackoverflow", _stackexchange(client, term)),
+            ("github", _github(client, term)),
             ("pypi", _pypi(client, query)),
         ):
             try:
@@ -253,7 +263,7 @@ async def web_search(query: str, limit: int = 5, timeout: float = 12.0) -> Dict[
         note = (
             "مفيش نتائج من المصادر المجانية المتاحة. جرّب صياغة أقصر أو بالإنجليزي."
         )
-    return {"query": query, "results": results, "providers": used, "failed": failed, "note": note}
+    return {"query": query, "term": term, "results": results, "providers": used, "failed": failed, "note": note}
 
 
 def _is_public_host(host: str) -> bool:
