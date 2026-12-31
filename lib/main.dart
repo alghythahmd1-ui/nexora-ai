@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import 'src/admin_page.dart';
 import 'src/nexora_api.dart';
 
 void main() => runApp(const NexoraApp());
@@ -18,7 +20,7 @@ const bannerText = Color(0xFFB9E9E5);
 /// Falls back to the Android emulator loopback when nothing is defined.
 const String defaultServerUrl = String.fromEnvironment(
   'API_BASE_URL',
-  defaultValue: 'http://10.0.2.2:8000',
+  defaultValue: 'https://nexora-api-d0adb95f.reverhost.com',
 );
 
 InputDecoration nexoraInput({String? label, String? hint}) =>
@@ -54,7 +56,8 @@ class NexoraApp extends StatelessWidget {
 class ChatItem {
   final String role, text;
   final List<String> steps;
-  ChatItem(this.role, this.text, [this.steps = const []]);
+  final List<SourceLink> sources;
+  ChatItem(this.role, this.text, [this.steps = const [], this.sources = const []]);
 }
 
 class ChatPage extends StatefulWidget {
@@ -138,7 +141,9 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final reply = await api.runAgent(message: message, history: history);
       if (!mounted) return;
-      setState(() => items.add(ChatItem('assistant', reply.reply, reply.steps)));
+      setState(() => items.add(
+            ChatItem('assistant', reply.reply, reply.steps, reply.sources),
+          ));
     } catch (error) {
       if (!mounted) return;
       setState(() => items.add(ChatItem('assistant', _errorText(error))));
@@ -195,6 +200,25 @@ class _ChatPageState extends State<ChatPage> {
         );
       }
     });
+  }
+
+  Future<void> _openSource(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('مش قادر أفتح الرابط: $url')),
+      );
+    }
+  }
+
+  Future<void> _openAdmin() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AdminPage(server: server),
+      ),
+    );
   }
 
   Future<void> settings() async {
@@ -334,6 +358,11 @@ class _ChatPageState extends State<ChatPage> {
             ),
             actions: [
               IconButton(
+                tooltip: 'لوحة الإدارة',
+                onPressed: _openAdmin,
+                icon: const Icon(Icons.shield_outlined),
+              ),
+              IconButton(
                 onPressed: settings,
                 icon: const Icon(Icons.tune_rounded),
               ),
@@ -450,6 +479,59 @@ class _ChatPageState extends State<ChatPage> {
                                         ),
                                       ),
                                     ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (item.sources.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              const Divider(color: white12),
+                              const Text(
+                                'المصادر',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white54,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              ...item.sources.map(
+                                (src) => InkWell(
+                                  onTap: () => _openSource(src.url),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 4),
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Icon(Icons.link_rounded, size: 14, color: accent),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                src.title,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  color: Colors.white,
+                                                  decoration: TextDecoration.underline,
+                                                ),
+                                              ),
+                                              Text(
+                                                src.url,
+                                                textDirection: TextDirection.ltr,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  color: Colors.white38,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),

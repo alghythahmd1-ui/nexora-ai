@@ -38,12 +38,28 @@ class NexoraFormatException implements Exception {
   String toString() => 'NexoraFormatException: $detail';
 }
 
+class SourceLink {
+  SourceLink({required this.title, required this.url, this.engine});
+
+  final String title;
+  final String url;
+  final String? engine;
+}
+
 class AgentReply {
-  AgentReply({required this.reply, required this.steps, this.mode});
+  AgentReply({
+    required this.reply,
+    required this.steps,
+    this.mode,
+    this.sources = const [],
+    this.model,
+  });
 
   final String reply;
   final List<String> steps;
   final String? mode;
+  final String? model;
+  final List<SourceLink> sources;
 }
 
 class HealthInfo {
@@ -124,12 +140,78 @@ class NexoraApi {
         if (value.isNotEmpty) steps.add(value);
       }
     }
+    final sources = <SourceLink>[];
+    final rawSources = data['sources'];
+    if (rawSources is List) {
+      for (final item in rawSources) {
+        if (item is Map) {
+          final url = (item['url'] ?? '').toString().trim();
+          if (url.isEmpty) continue;
+          sources.add(SourceLink(
+            title: (item['title'] ?? url).toString().trim(),
+            url: url,
+            engine: item['engine']?.toString(),
+          ));
+        }
+      }
+    }
+
     return AgentReply(
       reply: text,
       steps: steps,
       mode: data['mode']?.toString(),
+      model: data['model']?.toString(),
+      sources: sources,
     );
   }
+
+  Map<String, String> _adminHeaders(String adminKey) => {
+        'X-Nexora-Admin-Key': adminKey,
+        'Accept': 'application/json',
+      };
+
+  Future<List<Map<String, dynamic>>> pendingApprovals(String adminKey) async {
+    final data = await _request(
+      () => _client.get(_uri('/api/admin/pending'), headers: _adminHeaders(adminKey)),
+    );
+    final raw = data['pending'];
+    final out = <Map<String, dynamic>>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) out.add(Map<String, dynamic>.from(item));
+      }
+    }
+    return out;
+  }
+
+  Future<Map<String, dynamic>> decideApproval({
+    required String adminKey,
+    required String actionId,
+    required bool approve,
+  }) {
+    final path = approve ? '/api/admin/approve/' : '/api/admin/reject/';
+    return _request(
+      () => _client.post(_uri('$path$actionId'), headers: _adminHeaders(adminKey)),
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> adminErrors(String adminKey) async {
+    final data = await _request(
+      () => _client.get(_uri('/api/admin/errors'), headers: _adminHeaders(adminKey)),
+    );
+    final raw = data['errors'];
+    final out = <Map<String, dynamic>>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) out.add(Map<String, dynamic>.from(item));
+      }
+    }
+    return out;
+  }
+
+  Future<Map<String, dynamic>> adminOverview(String adminKey) => _request(
+        () => _client.get(_uri('/api/admin/overview'), headers: _adminHeaders(adminKey)),
+      );
 
   Future<Map<String, dynamic>> _request(
     Future<http.Response> Function() send,
