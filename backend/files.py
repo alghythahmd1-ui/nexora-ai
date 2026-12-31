@@ -100,3 +100,46 @@ async def extract_text(path: Path, mime: str, api_key: str = "") -> str:
         except OSError:
             return ""
     return ""
+
+
+# ---------------------------------------------------------------- images
+def _s3():
+    try:
+        from accounts import _s3_client
+    except ImportError:
+        from .accounts import _s3_client
+    return _s3_client(), os.getenv("S3_BUCKET", "").strip()
+
+
+def save_image(root: Path, name: str, content: bytes) -> Dict[str, Any]:
+    """Stores the image locally and in the bucket so a redeploy keeps it."""
+    folder = Path(root) / "images"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(content)
+    client, bucket = _s3()
+    stored_remote = False
+    if client and bucket:
+        try:
+            client.put_object(Bucket=bucket, Key=f"images/{name}", Body=content, ContentType="image/jpeg")
+            stored_remote = True
+        except Exception:
+            stored_remote = False
+    return {"path": path, "remote": stored_remote}
+
+
+def load_image(root: Path, name: str) -> bytes:
+    path = Path(root) / "images" / name
+    if path.is_file():
+        return path.read_bytes()
+    client, bucket = _s3()
+    if client and bucket:
+        try:
+            obj = client.get_object(Bucket=bucket, Key=f"images/{name}")
+            data = obj["Body"].read()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return data
+        except Exception:
+            return b""
+    return b""

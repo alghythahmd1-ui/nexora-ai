@@ -120,18 +120,21 @@ async def _generate_image(ctx: Context, prompt: str = "", **_) -> Dict[str, Any]
         response = await client.get(url)
     if response.status_code != 200 or not response.content:
         raise ToolError(f"image provider answered {response.status_code}")
-    folder = ctx.root / "images"
-    folder.mkdir(parents=True, exist_ok=True)
     name = "img-" + hashlib.sha1(prompt.encode("utf-8")).hexdigest()[:12] + ".jpg"
-    path = folder / name
-    path.write_bytes(response.content)
+    try:
+        from files import save_image as _save_image
+    except ImportError:
+        from .files import save_image as _save_image
+    saved = _save_image(ctx.root, name, response.content)
+    path = saved["path"]
     return {
         "prompt": prompt,
         "file": str(path.name),
         "folder": "images",
         "bytes": len(response.content),
         "provider": "pollinations",
-        "note": "الصورة محفوظة في مساحة عمل الوكيل (images/) ومجانية بدون مفتاح",
+        "persisted": bool(saved.get("remote")),
+        "note": "الصورة محفوظة في images/ ومجانية بدون مفتاح",
     }
 
 

@@ -327,13 +327,15 @@ def account_delete(req: DeleteAccountRequest, request: Request) -> Dict[str, Any
 
 @app.get("/api/images/{name}")
 def get_image(name: str):
-    from fastapi.responses import FileResponse
+    from fastapi.responses import Response
 
     safe = "".join(c for c in name if c.isalnum() or c in "._-")
-    path = workspace / "images" / safe
-    if not safe or not path.is_file():
+    if not safe:
         raise HTTPException(status_code=404, detail="not_found")
-    return FileResponse(str(path), media_type="image/jpeg")
+    data = filetools.load_image(workspace, safe)
+    if not data:
+        raise HTTPException(status_code=404, detail="not_found")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.post("/api/files/upload")

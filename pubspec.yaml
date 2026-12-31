@@ -1,7 +1,7 @@
 name: nexora_ai
 description: NEXORA AI - Flutter client for the NEXORA AI FastAPI backend.
 publish_to: 'none'
-version: 1.0.0+10
+version: 1.0.1+11
 
 environment:
   sdk: '>=3.5.0 <4.0.0'

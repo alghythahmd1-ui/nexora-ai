@@ -293,48 +293,74 @@ class _HomePageState extends State<HomePage> {
     return 'text/plain';
   }
 
+  void _voiceHint(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _toggleListen() async {
     if (listening) {
-      await speech.stop();
+      try {
+        await speech.stop();
+      } catch (_) {
+        // stopping twice is harmless
+      }
       if (mounted) setState(() => listening = false);
       return;
     }
-    final available = await speech.initialize(onStatus: (status) {
-      if (!mounted) return;
-      if (status == 'done' || status == 'notListening') setState(() => listening = false);
-    });
-    if (!available) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('التعرف على الكلام مش متاح على الجهاز. فعّل خدمة الصوت من إعدادات أندرويد.')),
+    bool available = false;
+    try {
+      available = await speech.initialize(
+        onStatus: (status) {
+          if (!mounted) return;
+          if (status == 'done' || status == 'notListening') setState(() => listening = false);
+        },
+        onError: (error) {
+          if (!mounted) return;
+          setState(() => listening = false);
+          _voiceHint('التسجيل وقف: ${error.errorMsg}. جرّب تاني.');
+        },
       );
+    } catch (_) {
+      available = false;
+    }
+    if (!available) {
+      _voiceHint('التعرف على الكلام مش متاح على الجهاز ده. تقدر تكتب عادي، أو فعّل خدمة الصوت العربية من إعدادات أندرويد.');
+      if (mounted) setState(() => listening = false);
       return;
     }
-    setState(() => listening = true);
-    await speech.listen(
-      localeId: 'ar_EG',
-      listenFor: const Duration(seconds: 60),
-      pauseFor: const Duration(seconds: 3),
-      onResult: (result) {
-        if (!mounted) return;
-        controller.text = result.recognizedWords;
-        controller.selection = TextSelection.fromPosition(
-          TextPosition(offset: controller.text.length),
-        );
-      },
-    );
+    if (mounted) setState(() => listening = true);
+    try {
+      await speech.listen(
+        localeId: 'ar_EG',
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 3),
+        onResult: (result) {
+          if (!mounted) return;
+          controller.text = result.recognizedWords;
+          controller.selection = TextSelection.fromPosition(
+            TextPosition(offset: controller.text.length),
+          );
+        },
+      );
+    } catch (_) {
+      if (mounted) setState(() => listening = false);
+      _voiceHint('مقدرتش أبدأ التسجيل. اتأكد إن الميكروفون مسموح من إعدادات التطبيق.');
+    }
   }
 
   Future<void> _speak(String text) async {
     try {
+      final ok = await tts.isLanguageAvailable('ar-EG');
+      if (ok == false) {
+        _voiceHint('اللغة العربية مش متحمّلة على الجهاز. نزّلها من إعدادات أندرويد ← اللغة والصوت.');
+        return;
+      }
       await tts.setLanguage('ar-EG');
       await tts.setSpeechRate(0.5);
       await tts.speak(text);
     } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('الصوت مش متاح على الجهاز ده.')),
-      );
+      _voiceHint('الصوت مش متاح على الجهاز ده. تقدر تقرا الرد عادي.');
     }
   }
 
