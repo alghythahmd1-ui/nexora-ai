@@ -193,6 +193,47 @@ def admin_errors(x_nexora_admin_key: Optional[str] = Header(default=None), key: 
     return {"errors": store.errors(50)}
 
 
+@app.get("/api/admin/models")
+async def admin_models(
+    x_nexora_admin_key: Optional[str] = Header(default=None),
+    key: Optional[str] = Query(default=None),
+    probe: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    """Diagnostic: what models this key can see, and can it call one."""
+    _admin_guard(x_nexora_admin_key or key)
+    import httpx
+
+    out: Dict[str, Any] = {"key_present": bool(settings.ai_key), "key_len": len(settings.ai_key or "")}
+    async with httpx.AsyncClient(timeout=25) as client:
+        response = await client.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            params={"key": settings.ai_key, "pageSize": 200},
+        )
+        out["list_status"] = response.status_code
+        if response.status_code == 200:
+            models = response.json().get("models", [])
+            out["count"] = len(models)
+            out["models"] = [
+                {"name": m.get("name", "").split("/")[-1], "methods": m.get("supportedGenerationMethods") or []}
+                for m in models
+            ][:120]
+        else:
+            out["list_body"] = response.text[:500]
+        if probe:
+            call = await client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{probe}:generateContent",
+                params={"key": settings.ai_key},
+                json={
+                    "contents": [{"role": "user", "parts": [{"text": "قل: تمام"}]}],
+                    "generationConfig": {"maxOutputTokens": 20},
+                },
+            )
+            out["probe"] = probe
+            out["probe_status"] = call.status_code
+            out["probe_body"] = call.text[:700]
+    return out
+
+
 @app.get("/api/admin/pending")
 def admin_pending(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     _admin_guard(x_nexora_admin_key or key)

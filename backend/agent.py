@@ -41,7 +41,14 @@ class Agent:
         self._model_checked = False
 
     # ------------------------------------------------------------- model
-    ALIAS_MODELS = ["gemini-flash-latest", "gemini-pro-latest"]
+    ALIAS_MODELS = [
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
+    ]
     MODEL_EXCLUDE = (
         "tts", "image", "audio", "live", "embedding", "aqa",
         "learnlm", "veo", "imagen", "gemma", "thinking", "vision",
@@ -52,21 +59,35 @@ class Agent:
         m = re.match(r"gemini-(\d+)(?:\.(\d+))?", name or "")
         return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
+    async def _call(self, client, model: str, payload: Dict[str, Any]):
+        """POST generateContent, dropping thinkingConfig if the model rejects it."""
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        response = await client.post(url, params={"key": self.settings.ai_key}, json=payload)
+        config = payload.get("generationConfig") or {}
+        if response.status_code == 400 and "thinkingConfig" in config and "thinking" in response.text.lower():
+            trimmed = dict(payload)
+            trimmed["generationConfig"] = {k: v for k, v in config.items() if k != "thinkingConfig"}
+            response = await client.post(url, params={"key": self.settings.ai_key}, json=trimmed)
+        return response
+
     async def _probe(self, client, model: str) -> tuple[bool, str]:
         try:
-            response = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                params={"key": self.settings.ai_key},
-                json={
-                    "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
-                    "generationConfig": {"maxOutputTokens": 1},
+            response = await self._call(
+                client,
+                model,
+                {
+                    "contents": [{"role": "user", "parts": [{"text": "قل: تمام"}]}],
+                    "generationConfig": {
+                        "maxOutputTokens": 24,
+                        "thinkingConfig": {"thinkingBudget": 0},
+                    },
                 },
             )
         except Exception as exc:
             return False, f"{type(exc).__name__}: {exc}"
         if response.status_code == 200:
             return True, ""
-        return False, f"HTTP {response.status_code}: {response.text[:120]}"
+        return False, f"HTTP {response.status_code}: {response.text[:160]}"
 
     async def _resolve_models(self) -> List[str]:
         """Ordered list of chat models this key can really use (probed once)."""
@@ -78,7 +99,7 @@ class Agent:
         if not self.settings.ai_enabled:
             return []
         try:
-            async with httpx.AsyncClient(timeout=20) as client:
+            async with httpx.AsyncClient(timeout=12) as client:
                 response = await client.get(
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     params={"key": self.settings.ai_key, "pageSize": 200},
@@ -173,9 +194,9 @@ class Agent:
                     "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                     "contents": contents,
                     "tools": [{"functionDeclarations": tool_registry.schema_list()}],
-                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1200},
+                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048, "thinkingConfig": {"thinkingBudget": 0}},
                 }
-                response = await client.post(url, params={"key": self.settings.ai_key}, json=payload)
+                response = await self._call(client, model, payload)
                 if response.status_code != 200:
                     raise RuntimeError(f"gemini HTTP {response.status_code}: {response.text[:200]}")
                 data = response.json()
