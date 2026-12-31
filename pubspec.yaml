@@ -1,7 +1,7 @@
 name: nexora_ai
 description: NEXORA AI - Flutter client for the NEXORA AI FastAPI backend.
 publish_to: 'none'
-version: 0.6.0+6
+version: 0.7.0+7
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -13,6 +13,9 @@ dependencies:
   shared_preferences: ^2.3.0
   url_launcher: ^6.3.0
   image_picker: ^1.1.2
+  file_picker: ^8.1.2
+  speech_to_text: ^7.0.0
+  flutter_tts: ^4.2.0
 
 dev_dependencies:
   flutter_test:

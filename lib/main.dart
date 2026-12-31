@@ -1,5 +1,10 @@
+import 'dart:async';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'src/admin_page.dart';
@@ -47,6 +52,13 @@ class _HomePageState extends State<HomePage> {
   bool booting = true;
   bool sending = false;
   String? error;
+
+  final speech = SpeechToText();
+  final tts = FlutterTts();
+  bool listening = false;
+  String? attachmentName;
+  String? attachmentText;
+  bool uploading = false;
 
   @override
   void initState() {
@@ -136,7 +148,12 @@ class _HomePageState extends State<HomePage> {
 
     final api = NexoraApi(baseUrl: server);
     try {
-      final reply = await api.runAgent(message: text, history: _history(conversation));
+      final reply = await api.runAgent(
+        message: text,
+        history: _history(conversation),
+        attachmentText: attachmentText,
+        token: session.token.isEmpty ? null : session.token,
+      );
       if (!mounted) return;
       setState(() {
         conversation.messages.add({
@@ -156,6 +173,12 @@ class _HomePageState extends State<HomePage> {
       });
     } finally {
       api.close();
+      if (mounted) {
+        setState(() {
+          attachmentName = null;
+          attachmentText = null;
+        });
+      }
       await store.persist();
       if (mounted) setState(() => sending = false);
       _scrollDown();
@@ -209,10 +232,112 @@ class _HomePageState extends State<HomePage> {
     ));
   }
 
+  Future<void> _pickFile() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(withData: true, allowMultiple: false);
+      final file = picked?.files.single;
+      if (file == null) return;
+      final bytes = file.bytes;
+      if (bytes == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('مش قادر أقرأ الملف ده. جرّب ملف تاني.')),
+          );
+        }
+        return;
+      }
+      setState(() => uploading = true);
+      final api = NexoraApi(baseUrl: server);
+      try {
+        final data = await api.uploadFile(
+          name: file.name,
+          mime: _mimeFor(file.name),
+          bytes: bytes,
+        );
+        final text = (data['text'] ?? '').toString();
+        if (!mounted) return;
+        setState(() {
+          attachmentName = file.name;
+          attachmentText = text;
+        });
+        if (text.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('الملف اترفع بس مفيهوش نص أقراه.')),
+          );
+        }
+      } finally {
+        api.close();
+        if (mounted) setState(() => uploading = false);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => uploading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('رفع الملف فشل. جرّب تاني.')),
+      );
+    }
+  }
+
+  String _mimeFor(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.json')) return 'application/json';
+    return 'text/plain';
+  }
+
+  Future<void> _toggleListen() async {
+    if (listening) {
+      await speech.stop();
+      if (mounted) setState(() => listening = false);
+      return;
+    }
+    final available = await speech.initialize(onStatus: (status) {
+      if (!mounted) return;
+      if (status == 'done' || status == 'notListening') setState(() => listening = false);
+    });
+    if (!available) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('التعرف على الكلام مش متاح على الجهاز. فعّل خدمة الصوت من إعدادات أندرويد.')),
+      );
+      return;
+    }
+    setState(() => listening = true);
+    await speech.listen(
+      localeId: 'ar_EG',
+      listenFor: const Duration(seconds: 60),
+      pauseFor: const Duration(seconds: 3),
+      onResult: (result) {
+        if (!mounted) return;
+        controller.text = result.recognizedWords;
+        controller.selection = TextSelection.fromPosition(
+          TextPosition(offset: controller.text.length),
+        );
+      },
+    );
+  }
+
+  Future<void> _speak(String text) async {
+    try {
+      await tts.setLanguage('ar-EG');
+      await tts.setSpeechRate(0.5);
+      await tts.speak(text);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('الصوت مش متاح على الجهاز ده.')),
+      );
+    }
+  }
+
   @override
   void dispose() {
     controller.dispose();
     scroll.dispose();
+    speech.stop();
+    tts.stop();
     super.dispose();
   }
 
@@ -372,6 +497,14 @@ class _HomePageState extends State<HomePage> {
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
+                    icon: const Icon(Icons.volume_up_outlined, size: 16, color: kNxMuted),
+                    onPressed: () => _speak(text),
+                  ),
+                if (!isUser)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
                     icon: const Icon(Icons.copy_rounded, size: 16, color: kNxMuted),
                     onPressed: () async {
                       await Clipboard.setData(ClipboardData(text: text));
@@ -385,6 +518,27 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 8),
             SelectableText(text, style: const TextStyle(fontSize: 14.5, height: 1.6, color: kNxText)),
+            if (_imageIn(text) != null) ...[
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Image.network(
+                  '$server/api/images/${_imageIn(text)}',
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                  loadingBuilder: (context, child, progress) => progress == null
+                      ? child
+                      : const Padding(
+                          padding: EdgeInsets.all(20),
+                          child: Center(child: CircularProgressIndicator(color: kNxGold, strokeWidth: 2)),
+                        ),
+                  errorBuilder: (context, error, stack) => const Text(
+                    'الصورة اتحفظت على الخادم بس مش قادر أعرضها دلوقتي.',
+                    style: TextStyle(fontSize: 11, color: kNxMuted),
+                  ),
+                ),
+              ),
+            ],
             if (sources.isNotEmpty) ...[
               const SizedBox(height: 10),
               const Divider(color: kNxLine, height: 1),
@@ -462,6 +616,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  String? _imageIn(String text) {
+    final match = RegExp(r'img-[a-f0-9]{6,}\.jpg').firstMatch(text);
+    return match?.group(0);
+  }
+
   void _retry(Conversation conversation) {
     final messages = conversation.messages;
     if (messages.isEmpty) return;
@@ -487,7 +646,36 @@ class _HomePageState extends State<HomePage> {
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (attachmentName != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.attach_file, size: 14, color: kNxGold),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          attachmentName!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11, color: kNxMuted),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close, size: 14, color: kNxMuted),
+                        onPressed: () => setState(() {
+                          attachmentName = null;
+                          attachmentText = null;
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+              Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Expanded(
@@ -504,7 +692,27 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              IconButton(
+                tooltip: 'إرفاق ملف',
+                onPressed: uploading ? null : _pickFile,
+                icon: uploading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: kNxGold),
+                      )
+                    : const Icon(Icons.attach_file_rounded, color: kNxMuted, size: 20),
+              ),
+              IconButton(
+                tooltip: listening ? 'إيقاف التسجيل' : 'تسجيل صوتي',
+                onPressed: _toggleListen,
+                icon: Icon(
+                  listening ? Icons.mic : Icons.mic_none_rounded,
+                  color: listening ? kNxGold : kNxMuted,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 4),
               GestureDetector(
                 onTap: sending ? null : () => _send(),
                 child: Container(
@@ -522,6 +730,8 @@ class _HomePageState extends State<HomePage> {
                         )
                       : const Icon(Icons.send_rounded, color: Color(0xFF1A1408), size: 20),
                 ),
+              ),
+            ],
               ),
             ],
           ),

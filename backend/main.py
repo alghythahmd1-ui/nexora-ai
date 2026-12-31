@@ -312,6 +312,17 @@ def account_delete(req: DeleteAccountRequest, request: Request) -> Dict[str, Any
     return {"deleted": deleted}
 
 
+@app.get("/api/images/{name}")
+def get_image(name: str):
+    from fastapi.responses import FileResponse
+
+    safe = "".join(c for c in name if c.isalnum() or c in "._-")
+    path = workspace / "images" / safe
+    if not safe or not path.is_file():
+        raise HTTPException(status_code=404, detail="not_found")
+    return FileResponse(str(path), media_type="image/jpeg")
+
+
 @app.post("/api/files/upload")
 async def upload_file(req: UploadIn, request: Request) -> Dict[str, Any]:
     import base64

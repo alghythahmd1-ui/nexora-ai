@@ -118,12 +118,21 @@ class NexoraApi {
   Future<AgentReply> runAgent({
     required String message,
     List<Map<String, String>> history = const [],
+    String? attachmentText,
+    String? token,
   }) async {
-    final payload = jsonEncode({'message': message, 'history': history});
+    final payload = jsonEncode({
+      'message': message,
+      'history': history,
+      if (attachmentText != null && attachmentText.isNotEmpty) 'attachment_text': attachmentText,
+    });
     final data = await _request(
       () => _client.post(
         _uri('/api/agent/run'),
-        headers: const {'Content-Type': 'application/json; charset=utf-8'},
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+        },
         body: payload,
       ),
     );
@@ -230,6 +239,25 @@ class NexoraApi {
     );
   }
 
+  Future<Map<String, dynamic>> uploadFile({
+    required String name,
+    required String mime,
+    required List<int> bytes,
+  }) {
+    return _request(
+      () => _client.post(
+        _uri('/api/files/upload'),
+        headers: const {'Content-Type': 'application/json; charset=utf-8'},
+        body: jsonEncode({
+          'name': name,
+          'mime': mime,
+          'data': base64Encode(bytes),
+        }),
+      ),
+      timeout: const Duration(seconds: 90),
+    );
+  }
+
   Future<Map<String, dynamic>> deleteAccount({
     required String userId,
     required String token,
@@ -292,11 +320,12 @@ class NexoraApi {
       );
 
   Future<Map<String, dynamic>> _request(
-    Future<http.Response> Function() send,
-  ) async {
+    Future<http.Response> Function() send, {
+    Duration? timeout,
+  }) async {
     http.Response response;
     try {
-      response = await send().timeout(timeout);
+      response = await send().timeout(timeout ?? this.timeout);
     } on TimeoutException {
       throw NexoraTimeoutException(timeout.inSeconds);
     } on SocketException catch (error) {
