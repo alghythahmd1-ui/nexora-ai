@@ -77,10 +77,7 @@ class Agent:
                 model,
                 {
                     "contents": [{"role": "user", "parts": [{"text": "قل: تمام"}]}],
-                    "generationConfig": {
-                        "maxOutputTokens": 24,
-                        "thinkingConfig": {"thinkingBudget": 0},
-                    },
+                    "generationConfig": {"maxOutputTokens": 32},
                 },
             )
         except Exception as exc:
@@ -163,7 +160,8 @@ class Agent:
                 return await self._gemini_with(model, message, history)
             except RuntimeError as exc:
                 text = str(exc)
-                if "HTTP 400" in text or "HTTP 404" in text:
+                retryable = ("HTTP 400", "HTTP 404", "HTTP 429", "HTTP 500", "HTTP 503", "ReadTimeout", "TimeoutException", "ConnectError")
+                if any(marker in text for marker in retryable):
                     last = exc
                     self.ctx.store.log_error("agent.model_retry", f"{model}: {text[:160]}")
                     continue
@@ -194,7 +192,7 @@ class Agent:
                     "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                     "contents": contents,
                     "tools": [{"functionDeclarations": tool_registry.schema_list()}],
-                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048, "thinkingConfig": {"thinkingBudget": 0}},
+                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 3000},
                 }
                 response = await self._call(client, model, payload)
                 if response.status_code != 200:
