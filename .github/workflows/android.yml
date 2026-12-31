@@ -45,27 +45,61 @@ jobs:
       - name: Tests
         run: flutter test
 
-      - name: Build release APK
+      - name: Build release APKs (universal + per ABI)
         run: |
-          flutter build apk --release \
-            --dart-define=API_BASE_URL=${{ vars.API_BASE_URL || 'http://10.0.2.2:8000' }}
+          set -e
+          DEFINE="API_BASE_URL=${{ vars.API_BASE_URL || 'http://10.0.2.2:8000' }}"
+          flutter build apk --release --dart-define="$DEFINE"
+          flutter build apk --release --split-per-abi --dart-define="$DEFINE"
+          ls -la build/app/outputs/flutter-apk/*.apk
 
-      - name: Keep the APK
+      - name: Re-sign every APK with v2 + v3 and verify
+        run: |
+          set -e
+          BT="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/ | sort -V | tail -1)"
+          KS="$HOME/.android/debug.keystore"
+          if [ ! -f "$KS" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          for f in build/app/outputs/flutter-apk/*.apk; do
+            echo "== $f"
+            zip -q -d "$f" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" || true
+            "${BT}apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+              --v2-signing-enabled true --v3-signing-enabled true "$f"
+            "${BT}apksigner" verify -v "$f" | head -5
+          done
+
+      - name: Keep the APKs
         uses: actions/upload-artifact@v4
         with:
           name: nexora-ai-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: error
 
-      - name: Publish a public download link
+      - name: Publish public download links
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          cp build/app/outputs/flutter-apk/app-release.apk nexora-ai.apk
+          cd build/app/outputs/flutter-apk
+          cp app-release.apk nexora-ai.apk
+          cp app-arm64-v8a-release.apk nexora-ai-arm64.apk
+          cp app-armeabi-v7a-release.apk nexora-ai-arm32.apk
+          {
+            echo "أحدث نسخة من تطبيق NEXORA AI"
+            echo
+            for f in nexora-ai.apk nexora-ai-arm64.apk nexora-ai-arm32.apk; do
+              echo "\`$f\` - $(stat -c%s "$f") bytes - sha256 $(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo
+            echo "For most phones use nexora-ai-arm64.apk (smallest)."
+          } > /tmp/notes.md
           gh release view apk-latest >/dev/null 2>&1 || \
-            gh release create apk-latest --title "NEXORA AI APK" \
-              --notes "أحدث نسخة من تطبيق NEXORA AI" --target "$GITHUB_SHA"
-          gh release upload apk-latest nexora-ai.apk --clobber
-          echo "Download: https://github.com/${{ github.repository }}/releases/download/apk-latest/nexora-ai.apk"
+            gh release create apk-latest --title "NEXORA AI APK" --notes-file /tmp/notes.md --target "$GITHUB_SHA"
+          gh release edit apk-latest --notes-file /tmp/notes.md
+          gh release upload apk-latest nexora-ai.apk nexora-ai-arm64.apk nexora-ai-arm32.apk --clobber
+          echo "https://github.com/${{ github.repository }}/releases/download/apk-latest/nexora-ai-arm64.apk"
