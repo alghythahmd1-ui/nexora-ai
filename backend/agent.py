@@ -185,6 +185,7 @@ class Agent:
         used: List[str] = []
         sources: List[Dict[str, Any]] = []
         pending: List[Dict[str, Any]] = []
+        images: List[str] = []
         reply_text = ""
         answered = False
 
@@ -240,6 +241,8 @@ class Agent:
                             output = {"error": type(exc).__name__}
                             steps.append(f"فشلت الأداة {name}")
                             self.ctx.store.log_error(f"tool.{name}", f"{type(exc).__name__}: {exc}")
+                    if name == "generate_image" and isinstance(output, dict) and output.get("file"):
+                        images.append(str(output["file"]))
                     if name in ("web_search", "fetch_page"):
                         for result in (output.get("results") or []):
                             if result.get("url"):
@@ -290,7 +293,18 @@ class Agent:
 
         if not reply_text:
             reply_text = "نفّذت اللي قدرت عليه. قوللي لو عايز أكمل خطوة معينة."
-        return {"reply": reply_text, "steps": steps, "tools_used": used, "sources": _dedupe_sources(sources), "pending_actions": pending, "mode": "ai", "model": model}
+        if images and not any(name in reply_text for name in images):
+            reply_text = reply_text.rstrip() + "\n\n" + "\n".join(f"الصورة: {name}" for name in images)
+        return {
+            "reply": reply_text,
+            "steps": steps,
+            "tools_used": used,
+            "sources": _dedupe_sources(sources),
+            "images": images,
+            "pending_actions": pending,
+            "mode": "ai",
+            "model": model,
+        }
 
     # --------------------------------------------------- other providers
     async def _other_provider(self, message: str, history: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
