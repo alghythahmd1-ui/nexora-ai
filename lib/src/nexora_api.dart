@@ -1,0 +1,170 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show SocketException;
+
+import 'package:http/http.dart' as http;
+
+/// Thrown when the backend cannot be reached at all (no network, DNS, refused).
+class NexoraNetworkException implements Exception {
+  NexoraNetworkException(this.detail);
+  final String detail;
+  @override
+  String toString() => 'NexoraNetworkException: $detail';
+}
+
+/// Thrown when the request took longer than the allowed time.
+class NexoraTimeoutException implements Exception {
+  NexoraTimeoutException(this.seconds);
+  final int seconds;
+  @override
+  String toString() => 'NexoraTimeoutException: $seconds s';
+}
+
+/// Thrown when the backend answered with a non-2xx status.
+class NexoraHttpException implements Exception {
+  NexoraHttpException(this.statusCode, this.errorCode, this.body);
+  final int statusCode;
+  final String errorCode;
+  final String body;
+  @override
+  String toString() => 'NexoraHttpException($statusCode, $errorCode)';
+}
+
+/// Thrown when the backend answered 2xx but the body was not usable.
+class NexoraFormatException implements Exception {
+  NexoraFormatException(this.detail);
+  final String detail;
+  @override
+  String toString() => 'NexoraFormatException: $detail';
+}
+
+class AgentReply {
+  AgentReply({required this.reply, required this.steps, this.mode});
+
+  final String reply;
+  final List<String> steps;
+  final String? mode;
+}
+
+class HealthInfo {
+  HealthInfo({required this.ok, required this.app, required this.mode});
+
+  final bool ok;
+  final String app;
+  final String mode;
+}
+
+/// Thin client for the NEXORA AI backend.
+///
+/// Deliberately free of Flutter imports so it can be unit tested and smoke
+/// tested with plain Dart.
+class NexoraApi {
+  NexoraApi({
+    required String baseUrl,
+    http.Client? client,
+    this.timeout = const Duration(seconds: 55),
+  })  : baseUrl = normalizeBaseUrl(baseUrl),
+        _client = client ?? http.Client();
+
+  final String baseUrl;
+  final Duration timeout;
+  final http.Client _client;
+
+  /// Adds a scheme when missing and drops trailing slashes.
+  static String normalizeBaseUrl(String raw) {
+    var value = raw.trim();
+    if (value.isEmpty) return value;
+    if (!value.startsWith('http://') && !value.startsWith('https://')) {
+      value = 'https://$value';
+    }
+    while (value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    return value;
+  }
+
+  Uri _uri(String path) {
+    if (baseUrl.isEmpty) {
+      throw NexoraNetworkException('عنوان الخادم فاضي');
+    }
+    return Uri.parse('$baseUrl$path');
+  }
+
+  Future<HealthInfo> health() async {
+    final data = await _request(() => _client.get(_uri('/health')));
+    return HealthInfo(
+      ok: data['ok'] == true,
+      app: (data['app'] ?? '').toString(),
+      mode: (data['mode'] ?? 'unknown').toString(),
+    );
+  }
+
+  Future<AgentReply> runAgent({
+    required String message,
+    List<Map<String, String>> history = const [],
+  }) async {
+    final payload = jsonEncode({'message': message, 'history': history});
+    final data = await _request(
+      () => _client.post(
+        _uri('/api/agent/run'),
+        headers: const {'Content-Type': 'application/json; charset=utf-8'},
+        body: payload,
+      ),
+    );
+
+    final text = (data['reply'] ?? '').toString().trim();
+    if (text.isEmpty) {
+      throw NexoraFormatException('الخادم رد من غير نص');
+    }
+    final rawSteps = data['steps'];
+    final steps = <String>[];
+    if (rawSteps is List) {
+      for (final step in rawSteps) {
+        final value = step?.toString().trim() ?? '';
+        if (value.isNotEmpty) steps.add(value);
+      }
+    }
+    return AgentReply(
+      reply: text,
+      steps: steps,
+      mode: data['mode']?.toString(),
+    );
+  }
+
+  Future<Map<String, dynamic>> _request(
+    Future<http.Response> Function() send,
+  ) async {
+    http.Response response;
+    try {
+      response = await send().timeout(timeout);
+    } on TimeoutException {
+      throw NexoraTimeoutException(timeout.inSeconds);
+    } on SocketException catch (error) {
+      throw NexoraNetworkException(error.message);
+    } on http.ClientException catch (error) {
+      throw NexoraNetworkException(error.message);
+    }
+
+    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
+    Map<String, dynamic>? decoded;
+    if (body.isNotEmpty) {
+      try {
+        final parsed = jsonDecode(body);
+        if (parsed is Map<String, dynamic>) decoded = parsed;
+      } catch (_) {
+        decoded = null;
+      }
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final code = (decoded?['error'] ?? '').toString();
+      throw NexoraHttpException(response.statusCode, code, body);
+    }
+    if (decoded == null) {
+      throw NexoraFormatException('رد الخادم مش JSON صالح');
+    }
+    return decoded;
+  }
+
+  void close() => _client.close();
+}
