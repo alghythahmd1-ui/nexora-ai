@@ -33,15 +33,63 @@ DEFAULT_SETTINGS = {
 }
 
 
+def _s3_client():
+    """Optional S3 client (free Reverhost bucket) so data survives a redeploy."""
+    endpoint = os.getenv("S3_ENDPOINT", "").strip()
+    bucket = os.getenv("S3_BUCKET", "").strip()
+    key = os.getenv("S3_ACCESS_KEY", "").strip()
+    secret = os.getenv("S3_SECRET_KEY", "").strip()
+    if not all((endpoint, bucket, key, secret)):
+        return None
+    try:
+        import boto3  # optional dependency
+
+        return boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=key,
+            aws_secret_access_key=secret,
+            region_name=os.getenv("S3_REGION", "us-east-1").strip() or "us-east-1",
+        )
+    except Exception:
+        return None
+
+
 class Accounts:
-    """Users, plans and payment requests in one JSON file."""
+    """Users, plans and payment requests in one JSON file (+ optional S3 copy)."""
+
+    OBJECT_KEY = "state/accounts.json"
 
     def __init__(self, data_dir: Path):
         self.dir = Path(data_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "accounts.json"
         self._lock = threading.Lock()
+        self._s3 = _s3_client()
+        self._bucket = os.getenv("S3_BUCKET", "").strip()
+        self._pull()
         self._data = self._load()
+
+    # ------------------------------------------------------------ remote
+    def _pull(self) -> None:
+        if not self._s3:
+            return
+        try:
+            obj = self._s3.get_object(Bucket=self._bucket, Key=self.OBJECT_KEY)
+            body = obj["Body"].read()
+            if body:
+                self.path.write_bytes(body)
+        except Exception:
+            pass  # first run: nothing stored yet
+
+    def _push(self) -> None:
+        if not self._s3:
+            return
+        try:
+            payload = json.dumps(self._data, ensure_ascii=False).encode("utf-8")
+            self._s3.put_object(Bucket=self._bucket, Key=self.OBJECT_KEY, Body=payload, ContentType="application/json")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ io
     def _empty(self) -> Dict[str, Any]:
@@ -63,6 +111,7 @@ class Accounts:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, self.path)
+        self._push()
 
     # --------------------------------------------------------------- users
     def settings(self) -> Dict[str, Any]:
