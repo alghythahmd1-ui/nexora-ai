@@ -27,6 +27,7 @@ try:  # package import (uvicorn backend.main:app)
     from .agent import Agent
     from .config import settings
     from .accounts import Accounts
+    from . import files as filetools
     from . import auth as authlib
     from .memory import Store
     from .permissions import Approvals
@@ -126,10 +127,17 @@ def _key_limited(key: str, limit: int, window: int = 60) -> bool:
     return False
 
 
+class UploadIn(BaseModel):
+    name: str = Field(default="file", max_length=120)
+    mime: str = Field(default="application/octet-stream", max_length=80)
+    data: str = Field(min_length=1, max_length=12000000)  # base64
+
+
 class AgentRequest(BaseModel):
     message: str = Field(min_length=1, max_length=6000)
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
     user_id: Optional[str] = Field(default=None, max_length=80)
+    attachment_text: Optional[str] = Field(default=None, max_length=12000)
 
 
 class RegisterRequest(BaseModel):
@@ -217,6 +225,8 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
     if _rate_limited(ip):
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
     message = req.message.strip()
+    if req.attachment_text:
+        message = message + "\n\n[محتوى الملف المرفق]\n" + req.attachment_text[:12000]
     if not message:
         return JSONResponse(status_code=422, content={"error": "empty_message"})
     token_user = ""
@@ -299,6 +309,29 @@ def account_delete(req: DeleteAccountRequest, request: Request) -> Dict[str, Any
     deleted = accounts.delete_user(req.user_id)
     store.log_error("account.delete", f"user {req.user_id[:6]}… deleted={deleted}")
     return {"deleted": deleted}
+
+
+@app.post("/api/files/upload")
+async def upload_file(req: UploadIn, request: Request) -> Dict[str, Any]:
+    import base64
+
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("upload:" + ip, 20):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    try:
+        raw = base64.b64decode(req.data, validate=False)
+    except Exception:
+        raise HTTPException(status_code=422, detail="bad_base64")
+    try:
+        saved = filetools.save_upload(DATA_DIR, req.name, raw)
+    except ValueError:
+        raise HTTPException(status_code=413, detail="file_too_large")
+    text = await filetools.extract_text(__import__("pathlib").Path(saved["path"]), req.mime, settings.ai_key)
+    return {
+        "file": {"id": saved["id"], "name": saved["name"], "bytes": saved["bytes"]},
+        "chars": len(text),
+        "text": text[:12000],
+    }
 
 
 @app.get("/api/plans")
