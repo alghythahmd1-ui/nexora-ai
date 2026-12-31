@@ -184,6 +184,7 @@ class Agent:
         sources: List[Dict[str, Any]] = []
         pending: List[Dict[str, Any]] = []
         reply_text = ""
+        answered = False
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         async with httpx.AsyncClient(timeout=self.settings.request_timeout) as client:
@@ -207,6 +208,7 @@ class Agent:
                 if text_parts:
                     reply_text = "\n".join(t.strip() for t in text_parts if t.strip())
                 if not calls:
+                    answered = bool(reply_text)
                     break
 
                 contents.append({"role": "model", "parts": parts})
@@ -246,6 +248,33 @@ class Agent:
                 contents.append({"role": "user", "parts": responses})
             else:
                 steps.append("وصلت للحد الأقصى من جولات الأدوات")
+
+            if used and not answered:
+                # one last pass with no tools: turn the tool output into an answer
+                final_payload = {
+                    "systemInstruction": {
+                        "parts": [
+                            {
+                                "text": SYSTEM_PROMPT
+                                + "\n\nقدّم الآن الإجابة النهائية للمستخدم بالعربي: نقاط قصيرة، المعلومات اللي جبتها من الأدوات، وروابط المصادر. متستخدمش أي أداة تاني."
+                            }
+                        ]
+                    },
+                    "contents": contents,
+                    "generationConfig": {"temperature": 0.3, "maxOutputTokens": 3000},
+                }
+                final = await self._call(client, model, final_payload)
+                if final.status_code == 200:
+                    final_parts = (((final.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                    text = "\n".join(
+                        p.get("text", "").strip()
+                        for p in final_parts
+                        if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text", "").strip()
+                    ).strip()
+                    if text:
+                        reply_text = text
+                        answered = True
+                        steps.append("لخّصت نتائج الأدوات مع المصادر")
 
         if not reply_text:
             reply_text = "نفّذت اللي قدرت عليه. قوللي لو عايز أكمل خطوة معينة."

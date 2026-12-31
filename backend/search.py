@@ -28,13 +28,24 @@ def _clean(text: str) -> str:
     return _WS.sub(" ", html.unescape(_TAG.sub(" ", text or ""))).strip()
 
 
+def _words(query: str) -> List[str]:
+    return [w for w in re.findall(r"\w+", (query or "").lower()) if len(w) > 2]
+
+
+def _distinctive(query: str) -> List[str]:
+    """Latin/technical or long words: the ones that actually identify the topic."""
+    return [w for w in _words(query) if re.search(r"[a-z]", w) or len(w) >= 5]
+
+
 def _score(query: str, item: Dict[str, Any]) -> int:
-    """Cheap relevance: how many query words appear in the title or snippet."""
-    words = {w for w in re.findall(r"\w+", (query or "").lower()) if len(w) > 2}
+    """Cheap relevance: query words in the title or snippet, technical words weigh more."""
     text = f"{item.get('title', '')} {item.get('snippet', '')}".lower()
-    hits = sum(1 for word in words if word in text)
+    hits = 0
+    for word in _words(query):
+        if word in text:
+            hits += 3 if word in _distinctive(query) else 1
     engine = (item.get("engine") or "").split("-")[0]
-    bonus = {"duckduckgo": 3, "stackoverflow": 2}.get(engine, 0)
+    bonus = {"duckduckgo": 3, "stackoverflow": 2, "github": 2, "pypi": 4}.get(engine, 0)
     return hits * 10 + bonus
 
 
@@ -148,6 +159,54 @@ async def _stackexchange(client: httpx.AsyncClient, query: str) -> List[Dict[str
     return out
 
 
+async def _github(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
+    response = await client.get(
+        "https://api.github.com/search/repositories",
+        params={"q": query, "sort": "stars", "order": "desc", "per_page": 3},
+        headers={"Accept": "application/vnd.github+json"},
+    )
+    if response.status_code != 200:
+        return []
+    out = []
+    for item in (response.json().get("items") or [])[:3]:
+        out.append(
+            {
+                "title": f"GitHub: {item.get('full_name')}",
+                "url": item.get("html_url", ""),
+                "snippet": (item.get("description") or "")[:220],
+                "engine": "github",
+            }
+        )
+    return out
+
+
+async def _pypi(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
+    """Latest release of any package the query names (real version facts, no key)."""
+    out: List[Dict[str, Any]] = []
+    for token in _distinctive(query)[:3]:
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{2,40}", token):
+            continue
+        try:
+            response = await client.get(f"https://pypi.org/pypi/{token}/json")
+        except Exception:
+            continue
+        if response.status_code != 200:
+            continue
+        info = (response.json() or {}).get("info") or {}
+        if not info.get("version"):
+            continue
+        out.append(
+            {
+                "title": f"PyPI: {info.get('name')} {info.get('version')}",
+                "url": f"https://pypi.org/project/{info.get('name')}/",
+                "snippet": (info.get("summary") or "")[:200],
+                "engine": "pypi",
+            }
+        )
+        break
+    return out
+
+
 async def web_search(query: str, limit: int = 5, timeout: float = 12.0) -> Dict[str, Any]:
     """Search the free providers and return citable results."""
     query = (query or "").strip()
@@ -165,6 +224,8 @@ async def web_search(query: str, limit: int = 5, timeout: float = 12.0) -> Dict[
             ("wikipedia-ar", _wikipedia(client, query, "ar")),
             ("wikipedia-en", _wikipedia(client, query, "en")),
             ("stackoverflow", _stackexchange(client, query)),
+            ("github", _github(client, query)),
+            ("pypi", _pypi(client, query)),
         ):
             try:
                 items = await call
@@ -177,6 +238,15 @@ async def web_search(query: str, limit: int = 5, timeout: float = 12.0) -> Dict[
     unique = _dedupe(collected)
     ranked = sorted(unique, key=lambda item: _score(query, item), reverse=True)
     relevant = [item for item in ranked if _score(query, item) > 0]
+    distinct = _distinctive(query)
+    if distinct and relevant:
+        focused = [
+            item
+            for item in relevant
+            if any(word in f"{item.get('title', '')} {item.get('snippet', '')}".lower() for word in distinct)
+        ]
+        if focused:
+            relevant = focused
     results = (relevant or ranked)[: max(1, min(limit, 8))]
     note = ""
     if not results:
