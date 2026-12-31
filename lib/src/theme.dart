@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
 /// Bumped on every release so the device can tell which build it runs.
-const String kNxVersion = '0.7.0';
-const int kNxBuild = 7;
+const String kNxVersion = '1.0.0';
+const int kNxBuild = 10;
 const String kNxVersionLabel = 'الإصدار $kNxVersion (build $kNxBuild)';
 
 const kNxBg = Color(0xFF080B12);

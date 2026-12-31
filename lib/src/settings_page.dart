@@ -19,8 +19,48 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController serverField = TextEditingController(text: widget.server);
   final passwordField = TextEditingController();
   bool busy = false;
+  int? memoryCount;
   String? note;
   bool noteIsError = false;
+
+  Future<void> _loadMemory() async {
+    if (widget.session.deviceId.isEmpty) {
+      setState(() => memoryCount = 0);
+      return;
+    }
+    final api = NexoraApi(baseUrl: widget.server);
+    try {
+      final data = await api.memory(widget.session.deviceId);
+      final items = data['items'];
+      if (!mounted) return;
+      setState(() => memoryCount = items is List ? items.length : 0);
+    } catch (_) {
+      if (mounted) setState(() => memoryCount = 0);
+    } finally {
+      api.close();
+    }
+  }
+
+  Future<void> _clearMemory() async {
+    setState(() => busy = true);
+    final api = NexoraApi(baseUrl: widget.server);
+    try {
+      await api.clearMemory(userId: widget.session.deviceId, token: widget.session.token);
+      _say('اتمسحت الذاكرة.');
+      await _loadMemory();
+    } catch (_) {
+      _say('مش قادر أمسح الذاكرة دلوقتي.', isError: true);
+    } finally {
+      api.close();
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMemory();
+  }
 
   @override
   void dispose() {
@@ -247,6 +287,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 8),
                 const Text('كلمة السر بتتحفظ مشفّرة على الخادم، ومش بتظهر في التطبيق.',
                     style: TextStyle(fontSize: 11, color: kNxMuted)),
+              ]),
+              _card(title: 'ذاكرة الوكيل عني', children: [
+                Text(
+                  memoryCount == null
+                      ? 'بنجهّز الذاكرة…'
+                      : (memoryCount == 0
+                          ? 'لسه مفيش حاجة متخزنة. الوكيل بيفتكر طلباتك القديمة عشان يكمّل من غير ما تعيد.'
+                          : 'فاكر $memoryCount حاجة عنك من محادثاتك السابقة.'),
+                  style: const TextStyle(fontSize: 12, color: kNxMuted),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: busy || memoryCount == null || memoryCount == 0 ? null : _clearMemory,
+                    icon: const Icon(Icons.psychology_alt_outlined, size: 18),
+                    label: const Text('امسح ذاكرة الوكيل عني'),
+                  ),
+                ),
               ]),
               _card(title: 'بياناتي', children: [
                 SizedBox(

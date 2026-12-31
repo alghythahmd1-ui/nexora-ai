@@ -174,6 +174,84 @@ class NexoraApi {
     );
   }
 
+  /// Streams the answer as it arrives (server-sent events).
+  Future<AgentReply> runAgentStream({
+    required String message,
+    List<Map<String, String>> history = const [],
+    String? attachmentText,
+    String? token,
+    required void Function(String delta) onDelta,
+  }) async {
+    final request = http.Request('POST', _uri('/api/agent/stream'))
+      ..headers.addAll({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Accept': 'text/event-stream',
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      })
+      ..body = jsonEncode({
+        'message': message,
+        'history': history,
+        if (attachmentText != null && attachmentText.isNotEmpty) 'attachment_text': attachmentText,
+      });
+
+    final response = await _client.send(request).timeout(const Duration(seconds: 90));
+    if (response.statusCode != 200) {
+      throw NexoraHttpException(response.statusCode);
+    }
+
+    final buffer = StringBuffer();
+    final sources = <SourceLink>[];
+    final steps = <String>[];
+    String mode = 'ai';
+    String? model;
+
+    await for (final line in response.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+      if (!line.startsWith('data: ')) continue;
+      final payload = line.substring(6).trim();
+      if (payload.isEmpty) continue;
+      Map<String, dynamic> event;
+      try {
+        event = jsonDecode(payload) as Map<String, dynamic>;
+      } catch (_) {
+        continue;
+      }
+      if (event['meta'] is Map) {
+        final meta = event['meta'] as Map;
+        mode = (meta['mode'] ?? mode).toString();
+        model = meta['model']?.toString();
+      }
+      final delta = event['delta'];
+      if (delta is String && delta.isNotEmpty) {
+        buffer.write(delta);
+        onDelta(delta);
+      }
+      if (event['done'] == true) {
+        final rawSources = event['sources'];
+        if (rawSources is List) {
+          for (final item in rawSources) {
+            if (item is Map && (item['url'] ?? '').toString().isNotEmpty) {
+              sources.add(SourceLink(
+                title: (item['title'] ?? item['url']).toString(),
+                url: item['url'].toString(),
+              ));
+            }
+          }
+        }
+        final rawSteps = event['steps'];
+        if (rawSteps is List) {
+          steps.addAll(rawSteps.map((s) => s.toString()));
+        }
+      }
+      if (event['error'] != null) {
+        throw NexoraFormatException(event['error'].toString());
+      }
+    }
+
+    final text = buffer.toString().trim();
+    if (text.isEmpty) throw NexoraFormatException('empty_reply');
+    return AgentReply(reply: text, steps: steps, mode: mode, model: model, sources: sources);
+  }
+
   Map<String, String> _authHeaders(String? token) => {
         'Content-Type': 'application/json; charset=utf-8',
         if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
@@ -255,6 +333,20 @@ class NexoraApi {
         }),
       ),
       timeout: const Duration(seconds: 90),
+    );
+  }
+
+  Future<Map<String, dynamic>> memory(String userId) {
+    return _request(() => _client.get(_uri('/api/memory?user_id=$userId')));
+  }
+
+  Future<Map<String, dynamic>> clearMemory({required String userId, required String token}) {
+    return _request(
+      () => _client.post(
+        _uri('/api/memory/clear'),
+        headers: _authHeaders(token),
+        body: jsonEncode({'user_id': userId}),
+      ),
     );
   }
 

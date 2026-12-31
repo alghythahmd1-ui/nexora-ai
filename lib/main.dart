@@ -148,20 +148,26 @@ class _HomePageState extends State<HomePage> {
 
     final api = NexoraApi(baseUrl: server);
     try {
-      final reply = await api.runAgent(
+      final placeholder = <String, dynamic>{'role': 'assistant', 'text': ''};
+      if (mounted) setState(() => conversation.messages.add(placeholder));
+      final reply = await api.runAgentStream(
         message: text,
         history: _history(conversation),
         attachmentText: attachmentText,
         token: session.token.isEmpty ? null : session.token,
+        onDelta: (delta) {
+          if (!mounted) return;
+          setState(() {
+            placeholder['text'] = (placeholder['text'] as String? ?? '') + delta;
+          });
+          _scrollDown();
+        },
       );
       if (!mounted) return;
       setState(() {
-        conversation.messages.add({
-          'role': 'assistant',
-          'text': reply.reply,
-          'steps': reply.steps,
-          'sources': reply.sources.map((s) => {'title': s.title, 'url': s.url}).toList(),
-        });
+        placeholder['text'] = reply.reply;
+        placeholder['steps'] = reply.steps;
+        placeholder['sources'] = reply.sources.map((s) => {'title': s.title, 'url': s.url}).toList();
       });
       await _syncAccount();
     } catch (e) {
