@@ -136,6 +136,10 @@ class RegisterRequest(BaseModel):
     password: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
 
+class DeleteAccountRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=80)
+
+
 class LoginRequest(BaseModel):
     device_id: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=128)
@@ -283,6 +287,16 @@ def me(user_id: str = Query(default="")) -> Dict[str, Any]:
     if not user:
         raise HTTPException(status_code=404, detail="unknown_user")
     return {"user": user}
+
+
+@app.post("/api/account/delete")
+def account_delete(req: DeleteAccountRequest, request: Request) -> Dict[str, Any]:
+    payload = authlib.read_token(authlib.bearer(request.headers))
+    if not payload or str(payload.get("sub") or "") != req.user_id:
+        raise HTTPException(status_code=401, detail="token_required")
+    deleted = accounts.delete_user(req.user_id)
+    store.log_error("account.delete", f"user {req.user_id[:6]}… deleted={deleted}")
+    return {"deleted": deleted}
 
 
 @app.get("/api/plans")

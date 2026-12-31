@@ -312,6 +312,14 @@ class Accounts:
                 "user": self.public(user) if user else None,
             }
 
+    def delete_user(self, user_id: str) -> bool:
+        with self._lock:
+            user_id = (user_id or "").strip()
+            existed = self._data["users"].pop(user_id, None) is not None
+            self._data["payments"] = [p for p in self._data["payments"] if p.get("user_id") != user_id]
+            self._flush()
+            return existed
+
     def stats(self) -> Dict[str, Any]:
         with self._lock:
             users = list(self._data["users"].values())

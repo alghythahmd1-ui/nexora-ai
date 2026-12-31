@@ -165,6 +165,84 @@ class NexoraApi {
     );
   }
 
+  Map<String, String> _authHeaders(String? token) => {
+        'Content-Type': 'application/json; charset=utf-8',
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      };
+
+  Future<Map<String, dynamic>> register({
+    String? deviceId,
+    String? name,
+    String? password,
+  }) {
+    return _request(
+      () => _client.post(
+        _uri('/api/auth/register'),
+        headers: _authHeaders(null),
+        body: jsonEncode({
+          if (deviceId != null) 'device_id': deviceId,
+          if (name != null) 'name': name,
+          if (password != null) 'password': password,
+        }),
+      ),
+    );
+  }
+
+  Future<Map<String, dynamic>> login({
+    required String deviceId,
+    required String password,
+  }) {
+    return _request(
+      () => _client.post(
+        _uri('/api/auth/login'),
+        headers: _authHeaders(null),
+        body: jsonEncode({'device_id': deviceId, 'password': password}),
+      ),
+    );
+  }
+
+  Future<Map<String, dynamic>> me(String userId) {
+    return _request(() => _client.get(_uri('/api/me?user_id=$userId')));
+  }
+
+  Future<Map<String, dynamic>> plans() {
+    return _request(() => _client.get(_uri('/api/plans')));
+  }
+
+  Future<Map<String, dynamic>> requestPayment({
+    required String userId,
+    required String method,
+    String note = '',
+    String image = '',
+    String? token,
+  }) {
+    return _request(
+      () => _client.post(
+        _uri('/api/payment/request'),
+        headers: _authHeaders(token),
+        body: jsonEncode({
+          'user_id': userId,
+          'method': method,
+          'note': note,
+          'image': image,
+        }),
+      ),
+    );
+  }
+
+  Future<Map<String, dynamic>> deleteAccount({
+    required String userId,
+    required String token,
+  }) {
+    return _request(
+      () => _client.post(
+        _uri('/api/account/delete'),
+        headers: _authHeaders(token),
+        body: jsonEncode({'user_id': userId}),
+      ),
+    );
+  }
+
   Map<String, String> _adminHeaders(String adminKey) => {
         'X-Nexora-Admin-Key': adminKey,
         'Accept': 'application/json',
