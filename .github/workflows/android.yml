@@ -63,9 +63,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
+          cp build/app/outputs/flutter-apk/app-release.apk nexora-ai.apk
           gh release view apk-latest >/dev/null 2>&1 || \
             gh release create apk-latest --title "NEXORA AI APK" \
               --notes "أحدث نسخة من تطبيق NEXORA AI" --target "$GITHUB_SHA"
-          gh release upload apk-latest build/app/outputs/flutter-apk/app-release.apk \
-            --clobber --name nexora-ai.apk
+          gh release upload apk-latest nexora-ai.apk --clobber
           echo "Download: https://github.com/${{ github.repository }}/releases/download/apk-latest/nexora-ai.apk"
