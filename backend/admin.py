@@ -57,6 +57,7 @@ PANEL_HTML = """<!doctype html>
       <button data-tab="tasks">المهام</button>
       <button data-tab="errors">الأخطاء</button>
       <button data-tab="files">الملفات</button>
+      <button data-tab="payments">الاشتراكات</button>
       <button data-tab="logout" class="ghost">خروج</button>
     </div>
     <div id="content"></div>
@@ -149,11 +150,73 @@ async function render(overview) {
       <div class="item"><div class="muted">${esc(e.at)} · ${esc(e.where)}</div><pre>${esc(e.detail)}</pre></div>`).join('') || '<p class="muted">لا يوجد</p>'}</div>`;
     return;
   }
+  if (state.tab === 'payments') {
+    const res = await api('/api/admin/payments');
+    const rows = res.body.payments || [];
+    const st = (res.body.stats || {});
+    const cfg = st.settings || {};
+    const cards = rows.map((p) => `<div class="item">
+        <div><b>${esc(p.user_name || p.user_id)}</b> <span class="muted">${esc(p.method)} · ${esc(p.amount)} ${esc(p.currency)} · ${esc(p.status)} · ${esc(p.created_at)}</span></div>
+        ${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}
+        ${p.has_image ? `<button class="ghost" onclick="showImage('${esc(p.id)}')">عرض صورة التحويل</button>` : '<div class="muted">مفيش صورة مرفقة</div>'}
+        <div id="img-${esc(p.id)}"></div>
+        ${p.status === 'pending' ? `<div class="row" style="margin-top:8px">
+          <button onclick="decidePayment('${esc(p.id)}','approve')">موافقة وتفعيل برو</button>
+          <button class="warn" onclick="decidePayment('${esc(p.id)}','reject')">رفض</button>
+        </div>` : ''}
+      </div>`).join('');
+    $('content').innerHTML = `
+      <div class="card">
+        <div class="grid">
+          <div class="stat"><b>${esc(st.users ?? 0)}</b><span>مستخدمين</span></div>
+          <div class="stat"><b>${esc(st.pro ?? 0)}</b><span>برو</span></div>
+          <div class="stat"><b>${esc(st.free ?? 0)}</b><span>مجاني</span></div>
+          <div class="stat"><b>${esc(st.pending_payments ?? 0)}</b><span>مدفوعات معلقة</span></div>
+        </div>
+      </div>
+      <div class="card"><b>إعدادات الخطط</b>
+        <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+          <label class="muted">حد الرسايل اليومي (مجاني)<br><input id="set-limit" type="number" value="${esc(cfg.free_daily_limit ?? 10)}"></label>
+          <label class="muted">سعر برو<br><input id="set-price" type="number" value="${esc(cfg.pro_price ?? 100)}"></label>
+          <label class="muted">مدة برو (أيام)<br><input id="set-days" type="number" value="${esc(cfg.pro_days ?? 30)}"></label>
+          <label class="muted">العملة<br><input id="set-currency" value="${esc(cfg.currency ?? 'EGP')}"></label>
+          <button onclick="savePlan()">حفظ</button>
+        </div>
+      </div>
+      <div class="card"><b>طلبات الاشتراك</b>${cards || '<p class="muted">مفيش طلبات لسه</p>'}</div>`;
+    return;
+  }
   if (state.tab === 'files') {
     const res = await api('/api/admin/files');
     $('content').innerHTML = `<div class="card"><b>ملفات مساحة العمل</b>${(res.body.entries || []).map((f) => `
       <div class="item">${esc(f.name)} <span class="muted">${f.dir ? 'مجلد' : f.bytes + ' بايت'}</span></div>`).join('') || '<p class="muted">فاضية</p>'}</div>`;
   }
+}
+
+async function showImage(id) {
+  const res = await api(`/api/admin/payments/${id}/image`);
+  const src = (res.body && res.body.image) || '';
+  const box = document.getElementById('img-' + id);
+  if (!box) return;
+  box.innerHTML = src ? `<img src="${esc(src)}" style="max-width:100%;border-radius:12px;margin-top:8px">` : '<p class="muted">مفيش صورة</p>';
+}
+
+async function decidePayment(id, decision) {
+  const res = await api(`/api/admin/payments/${id}/${decision}`, { method: 'POST' });
+  alert(res.ok ? (decision === 'approve' ? 'تم التفعيل' : 'تم الرفض') : 'فشل: ' + res.status);
+  render({});
+}
+
+async function savePlan() {
+  const body = {
+    free_daily_limit: Number(document.getElementById('set-limit').value),
+    pro_price: Number(document.getElementById('set-price').value),
+    pro_days: Number(document.getElementById('set-days').value),
+    currency: document.getElementById('set-currency').value,
+  };
+  const res = await api('/api/admin/settings', { method: 'POST', body: JSON.stringify(body) });
+  alert(res.ok ? 'اتحفظ' : 'فشل: ' + res.status);
+  render({});
 }
 
 async function decide(id, action) {
