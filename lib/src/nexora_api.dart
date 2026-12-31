@@ -327,7 +327,7 @@ class NexoraApi {
     try {
       response = await send().timeout(timeout ?? this.timeout);
     } on TimeoutException {
-      throw NexoraTimeoutException(timeout.inSeconds);
+      throw NexoraTimeoutException((timeout ?? this.timeout).inSeconds);
     } on SocketException catch (error) {
       throw NexoraNetworkException(error.message);
     } on http.ClientException catch (error) {

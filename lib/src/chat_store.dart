@@ -23,6 +23,8 @@ class Session implements SessionLike {
   static const _prefsToken = 'nexora_token';
 
   String deviceId;
+
+  @override
   String token;
   Map<String, dynamic> user;
 
