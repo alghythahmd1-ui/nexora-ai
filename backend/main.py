@@ -42,6 +42,7 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     import files as filetools  # type: ignore
     import auth as authlib  # type: ignore
     from permissions import Approvals  # type: ignore
+    import providers as provider_registry  # type: ignore
     from tools import TOOLS, Context, execute as execute_tool  # type: ignore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

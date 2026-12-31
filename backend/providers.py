@@ -62,7 +62,7 @@ CATALOG: List[Dict[str, Any]] = [
         "label": "OpenRouter (free models)",
         "style": OPENAI_STYLE,
         "base": "https://openrouter.ai/api/v1",
-        "models": ["meta-llama/llama-3.3-70b-instruct:free", "google/gemini-2.0-flash-exp:free"],
+        "models": ["particle-ai/particle-1:free", "nvidia/nemotron-3.5-lightning:free", "z-ai/glm-5.3:free"],
         "key_env": ["OPENROUTER_API_KEY"],
         "free": True,
         "needs_card": False,
@@ -170,7 +170,22 @@ async def call_provider(
     timeout: float = 25.0,
 ) -> Tuple[str, str]:
     """Returns (text, model). Raises RuntimeError with a short reason on failure."""
-    model = provider["models"][0]
+    last: Optional[Exception] = None
+    for candidate in provider["models"]:
+        try:
+            return await _call_model(provider, key, messages, timeout, candidate)
+        except Exception as exc:  # try the provider's next model
+            last = exc
+    raise last or RuntimeError("no_model")
+
+
+async def _call_model(
+    provider: Dict[str, Any],
+    key: str,
+    messages: List[Dict[str, str]],
+    timeout: float,
+    model: str,
+) -> Tuple[str, str]:
     async with httpx.AsyncClient(timeout=timeout) as client:
         if provider["style"] == GEMINI_STYLE:
             url = f"{provider['base']}/models/{model}:generateContent"
