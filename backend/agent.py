@@ -290,6 +290,43 @@ class Agent:
             reply_text = "نفّذت اللي قدرت عليه. قوللي لو عايز أكمل خطوة معينة."
         return {"reply": reply_text, "steps": steps, "tools_used": used, "sources": _dedupe_sources(sources), "pending_actions": pending, "mode": "ai", "model": model}
 
+    # --------------------------------------------------- other providers
+    async def _other_provider(self, message: str, history: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Fallback: ask the next configured provider when Gemini is unavailable."""
+        try:
+            try:
+                from providers import chat as provider_chat
+            except ImportError:  # package import
+                from .providers import chat as provider_chat
+            saved = self.ctx.store  # not used; keys live in accounts
+            keys = {}
+            if getattr(self, "provider_keys", None):
+                keys = self.provider_keys() or {}
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            for item in history[-8:]:
+                role = str(item.get("role", "user")).lower()
+                content = str(item.get("content", "")).strip()
+                if content:
+                    messages.append({"role": "model" if role in ("assistant", "model") else "user", "content": content[:3000]})
+            messages.append({"role": "user", "content": message[:4000]})
+            outcome = await provider_chat(messages, keys, skip=["gemini"])
+            text = (outcome.get("text") or "").strip()
+            if not text:
+                return None
+            return {
+                "reply": text,
+                "steps": [f"رد من مزود بديل: {outcome.get('provider')}"],
+                "tools_used": [],
+                "sources": [],
+                "pending_actions": [],
+                "mode": "ai",
+                "model": outcome.get("model"),
+                "provider": outcome.get("provider"),
+            }
+        except Exception as exc:
+            self.ctx.store.log_error("agent.fallback", f"{type(exc).__name__}: {exc}")
+            return None
+
     # -------------------------------------------------------------- demo
     async def _demo(self, message: str) -> Dict[str, Any]:
         low = message.lower()
@@ -353,7 +390,7 @@ class Agent:
                     result = await self._gemini(message, history)
                 except Exception as exc:
                     self.ctx.store.log_error("agent.gemini", f"{type(exc).__name__}: {exc}")
-                    result = await self._demo(message)
+                    result = await self._other_provider(message, history) or await self._demo(message)
                     result["steps"] = [f"تعذّر استخدام الموديل ({type(exc).__name__})، رجعت للأدوات المحلية"] + result["steps"]
             else:
                 result = await self._demo(message)

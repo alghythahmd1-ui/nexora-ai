@@ -320,6 +320,21 @@ class Accounts:
             self._flush()
             return existed
 
+    def provider_keys(self) -> Dict[str, str]:
+        with self._lock:
+            return dict(self._data["settings"].get("providers") or {})
+
+    def set_provider_key(self, env_name: str, value: str) -> Dict[str, str]:
+        with self._lock:
+            providers = dict(self._data["settings"].get("providers") or {})
+            if value:
+                providers[env_name] = value[:200]
+            else:
+                providers.pop(env_name, None)
+            self._data["settings"]["providers"] = providers
+            self._flush()
+            return {k: ("set" if v else "empty") for k, v in providers.items()}
+
     def stats(self) -> Dict[str, Any]:
         with self._lock:
             users = list(self._data["users"].values())

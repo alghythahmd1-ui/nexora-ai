@@ -30,6 +30,7 @@ try:  # package import (uvicorn backend.main:app)
     from . import auth as authlib
     from .memory import Store
     from .permissions import Approvals
+    from . import providers as provider_registry
     from .tools import TOOLS, Context, execute as execute_tool
 except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from admin import PANEL_HTML  # type: ignore
@@ -67,6 +68,7 @@ workspace.mkdir(parents=True, exist_ok=True)
 ctx = Context(workspace, store, settings)
 approvals = Approvals(store)
 agent = Agent(ctx, approvals, settings)
+agent.provider_keys = accounts.provider_keys  # multi-provider fallback
 
 app = FastAPI(title=f"{settings.app_name} API", version=settings.version)
 app.add_middleware(
@@ -324,6 +326,34 @@ def payment_request(req: PaymentRequestIn, request: Request) -> Dict[str, Any]:
         return {"payment": accounts.request_payment(req.user_id, req.method, req.note, req.amount, req.image)}
     except ValueError:
         raise HTTPException(status_code=404, detail="unknown_user")
+
+
+@app.get("/api/admin/providers")
+def admin_providers(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"providers": provider_registry.status(accounts.provider_keys())}
+
+
+@app.post("/api/admin/providers")
+def admin_provider_set(req: Dict[str, Any], x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    env_name = str(req.get("env") or "").strip()
+    if not env_name.endswith("_API_KEY"):
+        raise HTTPException(status_code=422, detail="env_must_end_with_API_KEY")
+    accounts.set_provider_key(env_name, str(req.get("value") or "").strip())
+    return {"providers": provider_registry.status(accounts.provider_keys())}
+
+
+@app.post("/api/admin/providers/test")
+async def admin_provider_test(req: Dict[str, Any], x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    name = str(req.get("name") or "").strip()
+    saved = accounts.provider_keys()
+    skip = [p["name"] for p in provider_registry.CATALOG if p["name"] != name]
+    outcome = await provider_registry.chat(
+        [{"role": "user", "content": "قل: تمام"}], saved, skip=skip, timeout=25
+    )
+    return {"name": name, "ok": bool(outcome.get("text")), "reply": outcome.get("text", ""), "attempts": outcome.get("attempts", [])}
 
 
 @app.get("/api/admin/payments")
