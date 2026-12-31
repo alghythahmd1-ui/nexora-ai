@@ -274,7 +274,7 @@ class Agent:
         task = self.ctx.store.add_task(message[:120], await self.plan(message))
         self.ctx.store.log_turn("user", message)
         try:
-            if self.settings.ai_enabled and await self._resolve_model():
+            if self.settings.ai_enabled and await self._resolve_models():
                 try:
                     result = await self._gemini(message, history)
                 except Exception as exc:
