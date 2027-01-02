@@ -256,6 +256,41 @@ class Tool:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}
 
 
+
+async def _run_code(ctx: Context, code: str = "", language: str = "python", stdin: str = "", **_) -> Dict[str, Any]:
+    try:
+        import sandbox as sandbox_module
+    except ImportError:
+        from . import sandbox as sandbox_module
+    return await sandbox_module.run(code, language or "python", stdin or "")
+
+
+async def _translate(ctx: Context, text: str = "", target: str = "العربية", **_) -> Dict[str, Any]:
+    """Translates text with the free Gemini tier (no extra key needed)."""
+    import httpx
+    if not (text or "").strip():
+        raise ToolError("text_required")
+    key = getattr(ctx.settings, "ai_key", "") or ""
+    if not key:
+        raise ToolError("لا يوجد موديل متاح للترجمة دلوقتي")
+    model = getattr(ctx.settings, "ai_model", "") or "gemini-3.5-flash-lite"
+    prompt = f"ترجم النص ده إلى {target}. رجّع الترجمة بس من غير شرح:\n\n{text[:6000]}"
+    async with httpx.AsyncClient(timeout=40) as client:
+        response = await client.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            params={"key": key},
+            json={"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                  "generationConfig": {"temperature": 0.2, "maxOutputTokens": 2000}},
+        )
+    if response.status_code != 200:
+        raise ToolError(f"gemini HTTP {response.status_code}")
+    parts = (((response.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+    text_out = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+    if not text_out:
+        raise ToolError("مفيش ترجمة")
+    return {"translation": text_out, "target": target}
+
+
 def _obj(properties: Dict[str, Any], required: List[str] | None = None) -> Dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required or []}
 
@@ -276,6 +311,8 @@ TOOLS: Dict[str, Tool] = {
         Tool("telegram_bot_project", "تجهيز مشروع بوت تيليجرام (يحتاج موافقة المالك).", _obj({"name": {"type": "string"}, "description": {"type": "string"}}, ["name"]), _telegram_bot_project),
         Tool("save_note", "حفظ ملاحظة في ذاكرة الوكيل.", _obj({"text": {"type": "string"}}, ["text"]), _save_note),
         Tool("list_tasks", "عرض آخر المهام.", _obj({}), _list_tasks),
+        Tool("run_code", "تشغيل كود قصير في ساندبوكس خارجي وإرجاع الناتج.", _obj({"code": {"type": "string"}, "language": {"type": "string"}, "stdin": {"type": "string"}}, ["code"]), _run_code),
+        Tool("translate", "ترجمة نص لأي لغة (مجاني بالموديل الحالي).", _obj({"text": {"type": "string"}, "target": {"type": "string"}}, ["text"]), _translate),
         Tool("propose_deploy", "اقتراح نشر مشروع (يحتاج موافقة المالك).", _obj({"project": {"type": "string"}, "target": {"type": "string"}}), _propose_deploy),
     ]
 }

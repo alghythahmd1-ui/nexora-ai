@@ -73,3 +73,32 @@ def test_password_presence_and_duplicate_guard(tmp_path):
     acc.set_password("ahmed@test", "12345678")
     assert acc.has_password("ahmed@test") is True
     assert acc.has_password("nobody@test") is False
+
+
+def test_coupon_flow(tmp_path):
+    acc = make(tmp_path)
+    acc.register("u1", "أحمد")
+    coupon = acc.create_coupon("nexora30", 30, "plus", 2)
+    assert coupon["code"] == "NEXORA30"
+    result = acc.redeem_coupon("u1", "nexora30")
+    assert result["ok"] is True and result["tier"] == "plus"
+    assert acc.get("u1")["plan"] == "plus"
+    again = acc.redeem_coupon("u1", "NEXORA30")
+    assert again["ok"] is False and again["reason"] == "already_used"
+    acc.register("u2")
+    assert acc.redeem_coupon("u2", "NEXORA30")["ok"] is True
+    acc.register("u3")
+    exhausted = acc.redeem_coupon("u3", "NEXORA30")
+    assert exhausted["ok"] is False and exhausted["reason"] == "code_used"
+    assert acc.redeem_coupon("u3", "nope")["reason"] == "invalid_code"
+
+
+def test_revenue_report(tmp_path):
+    acc = make(tmp_path)
+    acc.register("u1", "أحمد")
+    payment = acc.request_payment("u1", "فودافون كاش", "تحويل", 100)
+    acc.decide_payment(payment["id"], True)
+    report = acc.revenue()
+    assert report["total_revenue"] >= 100
+    assert report["approved_payments"] == 1
+    assert report["paid_users"] == 1

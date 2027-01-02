@@ -61,6 +61,8 @@ PANEL_HTML = """<!doctype html>
       <button data-tab="users">المستخدمين</button>
       <button data-tab="plans">الباقات</button>
       <button data-tab="notifications">الإشعارات</button>
+      <button data-tab="revenue">الإيرادات</button>
+      <button data-tab="coupons">الكوبونات</button>
       <button data-tab="audit">سجل الإدارة</button>
       <button data-tab="providers">المزوّدين</button>
       <button data-tab="logout" class="ghost">خروج</button>
@@ -241,6 +243,41 @@ async function render(overview) {
       ${items.map((n) => `<div class="item">${esc(n.text)}<div class="muted">${esc(n.at)} · ${esc(n.audience)}</div></div>`).join('') || '<p class="muted">لا يوجد</p>'}</div>`;
     return;
   }
+  if (state.tab === 'revenue') {
+    const res = await api('/api/admin/revenue');
+    const d = res.body || {};
+    const months = Object.entries(d.by_month || {});
+    $('content').innerHTML = `
+      <div class="card"><div class="grid">
+        <div class="stat"><b>${esc(d.total_revenue ?? 0)} ${esc(d.currency || '')}</b><span>إجمالي الإيرادات</span></div>
+        <div class="stat"><b>${esc(d.mrr_estimate ?? 0)}</b><span>إيراد شهري متوقع</span></div>
+        <div class="stat"><b>${esc(d.paid_users ?? 0)}</b><span>مشتركين مدفوعين</span></div>
+        <div class="stat"><b>${esc(d.pending_payments ?? 0)}</b><span>مدفوعات معلقة</span></div>
+      </div></div>
+      <div class="card"><b>الإيراد حسب الشهر</b>
+        ${months.map(([m, v]) => `<div class="item"><b>${esc(m)}</b> <span class="muted">${esc(v)}</span></div>`).join('') || '<p class="muted">لا يوجد مدفوعات مؤكدة بعد</p>'}
+      </div>`;
+    return;
+  }
+  if (state.tab === 'coupons') {
+    const res = await api('/api/admin/coupons');
+    const items = res.body.coupons || [];
+    $('content').innerHTML = `
+      <div class="card"><b>كوبون جديد</b>
+        <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+          <input id="cp-code" placeholder="الكود" style="width:140px">
+          <input id="cp-days" type="number" value="30" style="width:90px" placeholder="أيام">
+          <select id="cp-tier" style="width:auto"><option>pro</option><option>plus</option><option>business</option><option>enterprise</option></select>
+          <input id="cp-uses" type="number" value="1" style="width:90px" placeholder="مرات">
+          <button onclick="createCoupon()">إنشاء</button>
+        </div>
+      </div>
+      <div class="card"><b>الكوبونات (${items.length})</b>
+        ${items.map((c) => `<div class="item"><b>${esc(c.code)}</b>
+          <span class="muted">${esc(c.tier)} · ${esc(c.days)} يوم · استُخدم ${esc(c.uses)}/${esc(c.max_uses)}${c.active ? '' : ' · موقوف'}</span></div>`).join('') || '<p class="muted">لا يوجد</p>'}
+      </div>`;
+    return;
+  }
   if (state.tab === 'audit') {
     const res = await api('/api/admin/audit');
     const log = res.body.log || [];
@@ -309,6 +346,18 @@ async function showImage(id) {
 async function decidePayment(id, decision) {
   const res = await api(`/api/admin/payments/${id}/${decision}`, { method: 'POST' });
   alert(res.ok ? (decision === 'approve' ? 'تم التفعيل' : 'تم الرفض') : 'فشل: ' + res.status);
+  render({});
+}
+
+async function createCoupon() {
+  const body = {
+    code: document.getElementById('cp-code').value.trim(),
+    days: Number(document.getElementById('cp-days').value || 30),
+    tier: document.getElementById('cp-tier').value,
+    max_uses: Number(document.getElementById('cp-uses').value || 1),
+  };
+  const res = await api('/api/admin/coupons', { method: 'POST', body });
+  alert(res.ok ? 'اتعمل الكوبون' : 'فشل: ' + res.status);
   render({});
 }
 

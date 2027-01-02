@@ -903,6 +903,11 @@ async function renderPlans() {
       </div>
       <div class="row" style="margin-top:9px"><button onclick="submitPayment()">إرسال الطلب</button></div>
       <p class="muted" id="pay-hint"></p>
+    </div>
+    <div class="card glass"><b>عندك كود تفعيل؟</b>
+      <div class="row" style="margin-top:9px"><input id="coupon" placeholder="اكتب الكود" style="flex:1">
+        <button onclick="redeemCoupon()">تفعيل</button></div>
+      <p class="muted" id="coupon-hint"></p>
     </div></div>`;
 }
 
@@ -916,6 +921,16 @@ async function submitPayment() {
     body: { user_id: state.user.id, method: $('pay-method').value, amount: Number($('pay-amount').value || 0), note: ($('pay-note').value || '').trim() },
   });
   $('pay-hint').textContent = res.ok ? 'الطلب اتبعت، استنى تفعيل الأدمن.' : reasonText(res.body && res.body.detail, res.status);
+}
+
+async function redeemCoupon() {
+  const code = ($('coupon').value || '').trim();
+  if (code.length < 3) { $('coupon-hint').textContent = 'اكتب الكود'; return; }
+  const res = await api('/api/coupon/redeem', { method: 'POST', body: { code } });
+  if (!res.ok) { $('coupon-hint').textContent = 'الكود مش صحيح أو مستخدم'; return; }
+  state.user = res.body.plan;
+  $('coupon-hint').textContent = 'اتفعّلت باقة ' + (res.body.plan.plan_name || res.body.tier) + ' لمدة ' + res.body.days + ' يوم';
+  $('plan-chip').textContent = state.user.plan_name || state.user.plan;
 }
 
 async function renderSettings() {

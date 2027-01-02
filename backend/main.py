@@ -1041,6 +1041,50 @@ async def admin_user_status(user_id: str, request: Request, x_nexora_admin_key: 
     return {"user": user}
 
 
+class CouponIn(BaseModel):
+    code: str = Field(min_length=3, max_length=24)
+    days: int = Field(default=30, ge=1, le=3650)
+    tier: str = Field(default="pro", max_length=20)
+    max_uses: int = Field(default=1, ge=1, le=100000)
+
+
+class RedeemIn(BaseModel):
+    code: str = Field(min_length=3, max_length=24)
+
+
+@app.post("/api/coupon/redeem")
+def redeem_coupon(req: RedeemIn, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    result = accounts.redeem_coupon(user_id, req.code)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("reason") or "invalid_code")
+    accounts.log_admin("coupon_redeem", f"{user_id} used {req.code.upper()}")
+    return result
+
+
+@app.get("/api/admin/coupons")
+def admin_coupons(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"coupons": accounts.coupons()}
+
+
+@app.post("/api/admin/coupons")
+def admin_create_coupon(req: CouponIn, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    try:
+        item = accounts.create_coupon(req.code, req.days, req.tier, req.max_uses)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="code_required")
+    accounts.log_admin("coupon_create", f"{item['code']} {item['tier']} {item['days']}d")
+    return {"coupon": item}
+
+
+@app.get("/api/admin/revenue")
+def admin_revenue(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return accounts.revenue()
+
+
 @app.get("/api/admin/health")
 def admin_health(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     _admin_guard(x_nexora_admin_key or key)

@@ -158,6 +158,7 @@ class Accounts:
             "settings": dict(DEFAULT_SETTINGS),
             "admin_log": [],
             "notifications": [],
+            "coupons": [],
         }
 
     def _load(self) -> Dict[str, Any]:
@@ -177,6 +178,7 @@ class Accounts:
         base["settings"]["plans"] = plans
         base.setdefault("admin_log", [])
         base.setdefault("notifications", [])
+        base.setdefault("coupons", [])
         return base
 
     def _flush(self) -> None:
@@ -635,6 +637,86 @@ class Accounts:
                 return {"files": [], "images": []}
             bucket = user.get("assets") or {}
             return {"files": list(bucket.get("files") or []), "images": list(bucket.get("images") or [])}
+
+    def create_coupon(self, code: str, days: int = 30, tier: str = "pro", max_uses: int = 1) -> Dict[str, Any]:
+        clean = (code or "").strip().upper()[:24]
+        if not clean:
+            raise ValueError("code_required")
+        tier = tier if tier in DEFAULT_PLANS and tier != "free" else "pro"
+        with self._lock:
+            existing = next((c for c in self._data["coupons"] if c["code"] == clean), None)
+            if existing:
+                existing["days"] = max(1, int(days))
+                existing["tier"] = tier
+                existing["max_uses"] = max(1, int(max_uses))
+                existing["active"] = True
+                self._flush()
+                return dict(existing)
+            item = {
+                "code": clean,
+                "days": max(1, int(days)),
+                "tier": tier,
+                "max_uses": max(1, int(max_uses)),
+                "uses": 0,
+                "active": True,
+                "created_at": _now(),
+            }
+            self._data["coupons"].insert(0, item)
+            self._flush()
+            return dict(item)
+
+    def coupons(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(c) for c in self._data["coupons"]]
+
+    def redeem_coupon(self, user_id: str, code: str) -> Dict[str, Any]:
+        clean = (code or "").strip().upper()[:24]
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return {"ok": False, "reason": "unknown_user"}
+            item = next((c for c in self._data["coupons"] if c["code"] == clean), None)
+            if item is None or not item.get("active"):
+                return {"ok": False, "reason": "invalid_code"}
+            if int(item.get("uses") or 0) >= int(item.get("max_uses") or 1):
+                return {"ok": False, "reason": "code_used"}
+            if user.get("used_coupons") and clean in user["used_coupons"]:
+                return {"ok": False, "reason": "already_used"}
+            item["uses"] = int(item.get("uses") or 0) + 1
+            user.setdefault("used_coupons", []).append(clean)
+            tier = item.get("tier") or "pro"
+            until = max(time.time(), float(user.get("plan_until") or 0)) + int(item.get("days") or 30) * 86400
+            user["plan"] = tier
+            user["plan_until"] = until
+            user["pro_until"] = until
+            self._flush()
+            return {"ok": True, "plan": self.public(user), "days": item.get("days"), "tier": tier}
+
+    def revenue(self) -> Dict[str, Any]:
+        with self._lock:
+            approved = [p for p in self._data["payments"] if p.get("status") == "approved"]
+            pending = [p for p in self._data["payments"] if p.get("status") == "pending"]
+            by_month: Dict[str, int] = {}
+            total = 0
+            for payment in approved:
+                amount = int(payment.get("amount") or 0)
+                total += amount
+                month = str(payment.get("at") or "")[:7]
+                by_month[month] = by_month.get(month, 0) + amount
+            paid_users = [u for u in self._data["users"].values() if self._active_plan(u) != "free"]
+            mrr = 0
+            for user in paid_users:
+                spec = self.plans().get(self._active_plan(user)) or {}
+                mrr += int(spec.get("price") or 0)
+            return {
+                "total_revenue": total,
+                "approved_payments": len(approved),
+                "pending_payments": len(pending),
+                "by_month": dict(sorted(by_month.items())),
+                "paid_users": len(paid_users),
+                "mrr_estimate": mrr,
+                "currency": self._data["settings"]["currency"],
+            }
 
     def export_state(self) -> Dict[str, Any]:
         """Owner backup: users, payments, plans, notifications (no secrets)."""
