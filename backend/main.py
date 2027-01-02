@@ -407,6 +407,12 @@ async def upload_file(req: UploadIn, request: Request) -> Dict[str, Any]:
     except ValueError:
         raise HTTPException(status_code=413, detail="file_too_large")
     text = await filetools.extract_text(__import__("pathlib").Path(saved["path"]), req.mime, settings.ai_key)
+    token_user = ""
+    payload = authlib.read_token(authlib.bearer(request.headers))
+    if payload:
+        token_user = str(payload.get("sub") or "")
+    if token_user:
+        accounts.add_asset(token_user, "file", saved["name"], {"bytes": saved["bytes"], "mime": req.mime})
     return {
         "file": {"id": saved["id"], "name": saved["name"], "bytes": saved["bytes"]},
         "chars": len(text),
@@ -473,7 +479,10 @@ async def agent_stream(req: AgentRequest, request: Request):
         for chunk in [reply[i:i + 24] for i in range(0, len(reply), 24)]:
             yield "data: " + _json.dumps({"delta": chunk}, ensure_ascii=False) + "\n\n"
             await asyncio.sleep(0.02)
-        yield "data: " + _json.dumps({"done": True, "sources": result.get("sources") or [], "steps": result.get("steps") or []}, ensure_ascii=False) + "\n\n"
+        if effective_user:
+            for image_name in (result.get("images") or []):
+                accounts.add_asset(effective_user, "image", image_name)
+        yield "data: " + _json.dumps({"done": True, "sources": result.get("sources") or [], "steps": result.get("steps") or [], "images": result.get("images") or []}, ensure_ascii=False) + "\n\n"
         if effective_user:
             accounts.add_memory(effective_user, "طلب: " + req.message.strip()[:90])
 
@@ -573,6 +582,34 @@ def get_job(job_id: str) -> Dict[str, Any]:
     if not job:
         raise HTTPException(status_code=404, detail="not_found")
     return {"job": job}
+
+
+@app.get("/api/tools")
+def list_tools() -> Dict[str, Any]:
+    return {"tools": tools_module.catalog()}
+
+
+@app.get("/api/models")
+def list_models() -> Dict[str, Any]:
+    rows = provider_registry.status(accounts.provider_keys())
+    public = [
+        {
+            "id": row.get("name"),
+            "name": row.get("label") or row.get("name"),
+            "ready": bool(row.get("configured")),
+            "free": bool(row.get("free")),
+            "keyless": bool(row.get("keyless")),
+            "models": row.get("models") or [],
+        }
+        for row in rows
+    ]
+    return {"models": public, "default": settings.ai_model or "auto", "mode": settings.mode}
+
+
+@app.get("/api/assets")
+def list_assets(request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    return accounts.assets(user_id)
 
 
 @app.get("/api/projects")

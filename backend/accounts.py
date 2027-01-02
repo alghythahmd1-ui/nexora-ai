@@ -607,6 +607,30 @@ class Accounts:
             self._flush()
             return {k: ("set" if v else "empty") for k, v in providers.items()}
 
+    def add_asset(self, user_id: str, kind: str, name: str, extra: Dict[str, Any] = None) -> Dict[str, Any]:
+        """Records a file or image a user produced, so it can be listed later."""
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return {}
+            bucket = user.setdefault("assets", {"files": [], "images": []})
+            bucket.setdefault("files", [])
+            bucket.setdefault("images", [])
+            key = "images" if kind == "image" else "files"
+            entry = {"name": str(name)[:120], "at": _now(), **(extra or {})}
+            bucket[key].insert(0, entry)
+            del bucket[key][80:]
+            self._flush()
+            return entry
+
+    def assets(self, user_id: str) -> Dict[str, Any]:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return {"files": [], "images": []}
+            bucket = user.get("assets") or {}
+            return {"files": list(bucket.get("files") or []), "images": list(bucket.get("images") or [])}
+
     def export_state(self) -> Dict[str, Any]:
         """Owner backup: users, payments, plans, notifications (no secrets)."""
         with self._lock:

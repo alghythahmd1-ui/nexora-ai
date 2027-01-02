@@ -108,6 +108,9 @@ const PAGES = [
   ['agents', 'الوكلاء'],
   ['projects', 'المشاريع'],
   ['jobs', 'المهام'],
+  ['assets', 'الملفات والصور'],
+  ['tools', 'الأدوات'],
+  ['models', 'النماذج'],
   ['plans', 'الباقات'],
   ['notifications', 'الإشعارات'],
   ['settings', 'الإعدادات'],
@@ -190,7 +193,8 @@ function go(page) {
   state.page = page;
   renderNav();
   const views = { home: viewHome, chat: viewChat, agents: viewAgents, projects: viewProjects,
-                  jobs: viewJobs, plans: viewPlans, notifications: viewNotifications, settings: viewSettings };
+                  jobs: viewJobs, plans: viewPlans, notifications: viewNotifications, settings: viewSettings,
+                  assets: viewAssets, tools: viewTools, models: viewModels };
   (views[page] || viewHome)();
 }
 
@@ -552,6 +556,52 @@ async function createJob() {
     }
     if (job.status === 'done' || job.status === 'failed') clearInterval(timer);
   }, 4000);
+}
+
+/* ---------------------------------------------------------------- assets */
+async function viewAssets() {
+  const res = await api('/api/assets');
+  const d = (res.body || {});
+  const files = d.files || [];
+  const images = d.images || [];
+  $('main').innerHTML = `
+    <div class="card"><b>الصور المولّدة (${images.length})</b>
+      <div class="grid" style="margin-top:8px">
+        ${images.length ? images.map((i) => `<div class="stat">
+          <img src="${API}/api/images/${encodeURIComponent(i.name)}" style="width:100%;border-radius:10px" loading="lazy">
+          <div class="tag">${esc(i.at)}</div></div>`).join('') : '<p class="muted">مفيش صور لسه — اطلب صورة من المحادثة.</p>'}
+      </div></div>
+    <div class="card"><b>الملفات المرفوعة (${files.length})</b>
+      ${files.length ? files.map((f) => `<div class="item"><b>${esc(f.name)}</b>
+        <span class="tag">${esc(f.bytes)} بايت · ${esc(f.mime || '')} · ${esc(f.at)}</span></div>`).join('') : '<p class="muted">مفيش ملفات.</p>'}
+    </div>`;
+}
+
+/* ----------------------------------------------------------------- tools */
+async function viewTools() {
+  const res = await api('/api/tools');
+  const tools = (res.body && res.body.tools) || [];
+  $('main').innerHTML = `<div class="card"><b>الأدوات (${tools.length})</b>
+    <p class="muted">دي الأدوات الحقيقية اللي الوكيل بيستخدمها. الأدوات الحساسة بتحتاج موافقة المالك قبل التنفيذ.</p>
+    <div class="grid" style="margin-top:10px">
+      ${tools.map((t) => `<div class="stat"><b style="font-size:14px">${esc(t.name)}</b>
+        <span>${esc(t.description)}</span>
+        ${t.sensitive ? '<span class="chip" style="margin-top:6px">تحتاج موافقة</span>' : ''}
+        ${t.enabled === false ? '<span class="chip" style="margin-top:6px">مقفولة</span>' : ''}</div>`).join('')}
+    </div></div>`;
+}
+
+/* ---------------------------------------------------------------- models */
+async function viewModels() {
+  const res = await api('/api/models');
+  const d = (res.body || {});
+  const models = d.models || [];
+  $('main').innerHTML = `<div class="card"><b>النماذج والمزوّدين</b>
+    <p class="muted">الافتراضي: ${esc(d.default)} · الوضع: ${esc(d.mode)}</p>
+    <div class="grid" style="margin-top:10px">
+      ${models.map((m) => `<div class="stat"><b style="font-size:14px">${esc(m.name)}</b>
+        <span>${m.ready ? '✅ جاهز' : '— مش متظبط'}</span></div>`).join('') || '<p class="muted">لا يوجد</p>'}
+    </div></div>`;
 }
 
 /* ----------------------------------------------------------------- plans */
