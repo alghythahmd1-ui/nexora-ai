@@ -29,6 +29,8 @@ try:  # package import (uvicorn backend.main:app)
     from .accounts import Accounts
     from . import files as filetools
     from .jobs import Jobs
+    from .orchestrator import Orchestrator
+    from . import orchestrator as orchestrator_module
     from . import auth as authlib
     from .memory import Store
     from .permissions import Approvals
@@ -43,6 +45,8 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from accounts import Accounts  # type: ignore
     import files as filetools  # type: ignore
     from jobs import Jobs  # type: ignore
+    from orchestrator import Orchestrator  # type: ignore
+    import orchestrator as orchestrator_module  # type: ignore
     import auth as authlib  # type: ignore
     from permissions import Approvals  # type: ignore
     import providers as provider_registry  # type: ignore
@@ -76,6 +80,7 @@ workspace.mkdir(parents=True, exist_ok=True)
 ctx = Context(workspace, store, settings)
 approvals = Approvals(store)
 agent = Agent(ctx, approvals, settings)
+orchestrator = Orchestrator(agent)
 agent.provider_keys = accounts.provider_keys  # multi-provider fallback
 for _tool in accounts.disabled_tools():
     tools_module.set_enabled(_tool, False)
@@ -440,33 +445,60 @@ async def create_job(req: JobIn, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
     if _key_limited("job:" + ip, 6):
         raise HTTPException(status_code=429, detail="rate_limited")
-    token_user = ""
     raw_token = authlib.bearer(request.headers)
-    if raw_token:
-        payload = authlib.read_token(raw_token)
-        if not payload:
-            raise HTTPException(status_code=401, detail="bad_token")
-        token_user = str(payload.get("sub") or "")
-    if not token_user:
+    payload = authlib.read_token(raw_token) if raw_token else None
+    if not payload:
         raise HTTPException(status_code=401, detail="token_required")
-    plan_steps = await agent.plan(req.message)
-    job = jobs.create(token_user, req.message, plan_steps[:6])
+    user_id = str(payload.get("sub") or "")
+    plan_steps = await orchestrator.plan(req.message)
+    job = jobs.create(user_id, req.message, plan_steps)
+
+    def on_step(index: int, payload_step: Dict[str, Any]) -> None:
+        current = jobs.get(job["id"]) or {}
+        steps = list(current.get("steps") or [])
+        if index >= len(steps):
+            return
+        if payload_step.get("state") == "running":
+            steps[index]["status"] = "running"
+        else:
+            steps[index]["status"] = payload_step.get("status", "done")
+            steps[index]["reply"] = str(payload_step.get("reply") or "")[:2500]
+            if payload_step.get("error"):
+                steps[index]["error"] = str(payload_step["error"])[:300]
+        jobs.update(job["id"], steps=steps)
 
     async def work(job_id: str) -> str:
+        outcome = await orchestrator.run(req.message, on_step=on_step)
         current = jobs.get(job_id) or {}
-        steps = current.get("steps") or []
-        for index, step in enumerate(steps):
-            steps[index]["status"] = "running"
-            jobs.update(job_id, steps=steps)
-            result = await asyncio.wait_for(agent.run(req.message, []), timeout=120)
-            steps[index]["status"] = "done"
-            jobs.update(job_id, steps=steps, result=str(result.get("reply") or ""))
-            if index == len(steps) - 1:
-                return str(result.get("reply") or "")
-        return ""
+        jobs.update(
+            job_id,
+            agents=outcome.get("agents") or [],
+            tools_used=outcome.get("tools_used") or [],
+            sources=outcome.get("sources") or [],
+            steps=current.get("steps") or [],
+        )
+        return str(outcome.get("reply") or "")
 
     jobs.start(job["id"], work)
     return {"job": job}
+
+
+@app.get("/api/agents")
+def list_agents() -> Dict[str, Any]:
+    return {"agents": orchestrator_module.catalog(), "orchestrator": "NEXORA Orchestrator"}
+
+
+@app.post("/api/orchestrate")
+async def orchestrate(req: JobIn, request: Request) -> Dict[str, Any]:
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("orch:" + ip, 8):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    raw_token = authlib.bearer(request.headers)
+    payload = authlib.read_token(raw_token) if raw_token else None
+    if not payload:
+        raise HTTPException(status_code=401, detail="token_required")
+    outcome = await orchestrator.run(req.message)
+    return outcome
 
 
 @app.get("/api/jobs")

@@ -17,6 +17,22 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 
+def _normalise_step(step: Any) -> Dict[str, Any]:
+    if isinstance(step, dict):
+        item = {
+            "text": str(step.get("text") or "")[:200],
+            "agent": str(step.get("agent") or ""),
+            "agent_name": str(step.get("agent_name") or ""),
+            "status": str(step.get("status") or "pending"),
+        }
+        if step.get("reply"):
+            item["reply"] = str(step["reply"])[:2500]
+        if step.get("error"):
+            item["error"] = str(step["error"])[:300]
+        return item
+    return {"text": str(step)[:200], "status": "pending"}
+
+
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
@@ -85,13 +101,13 @@ class Jobs:
                 pass
 
     # ---------------------------------------------------------------- jobs
-    def create(self, user_id: str, title: str, steps: List[str]) -> Dict[str, Any]:
+    def create(self, user_id: str, title: str, steps: List[Any]) -> Dict[str, Any]:
         with self._lock:
             job = {
                 "id": "job-" + uuid.uuid4().hex[:10],
                 "user_id": user_id,
                 "title": title[:160],
-                "steps": [{"text": s[:200], "status": "pending"} for s in steps],
+                "steps": [_normalise_step(s) for s in steps],
                 "progress": 0,
                 "status": "queued",
                 "result": "",
