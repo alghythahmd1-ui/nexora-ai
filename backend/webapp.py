@@ -947,8 +947,16 @@ async function renderSettings() {
         <div class="stat"><b style="font-size:14px">${count}</b><span>عناصر ذاكرة</span></div>
       </div>
     </div>
-    <div class="card glass"><b>الذاكرة</b><p class="muted">NEXORA بيحفظ ملاحظاتك ليفتكرها بعدين.</p>
-      <button class="ghost" onclick="clearMemory()">مسح الذاكرة</button></div>
+    <div class="card glass"><b>الذاكرة (${count})</b>
+      <p class="muted">NEXORA بيحفظ ملاحظاتك ليفتكرها بعدين. تقدر تضيف أو تحذف أي عنصر.</p>
+      <div class="row" style="margin-top:9px"><input id="mem-text" placeholder="ملاحظة تحب NEXORA يفتكرها" style="flex:1">
+        <button onclick="addMemory()">إضافة</button></div>
+      <div style="margin-top:10px">
+        ${((mem.body && mem.body.items) || []).map((item, index) => `<div class="stat" style="margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;align-items:center">
+          <span style="font-size:13px">${esc(item.text)}</span>
+          <button class="ghost" style="padding:4px 9px;font-size:11px" onclick="deleteMemory(${index})">حذف</button></div>`).join('') || '<p class="muted">الذاكرة فاضية.</p>'}
+      </div>
+      <button class="ghost" style="margin-top:9px" onclick="clearMemory()">مسح كل الذاكرة</button></div>
     <div class="card glass"><b>الملفات والصور</b><p class="muted">كل ملف رفعته وكل صورة اتولدت.</p>
       <button class="ghost" onclick="renderPage('assets')">افتح</button></div>
     <div class="card glass"><b>حذف الحساب</b><p class="muted">بيمسح حسابك وبياناته نهائيًا.</p>
@@ -957,6 +965,18 @@ async function renderSettings() {
       <p class="tag">${esc(API)}</p></div></div>`;
 }
 
+async function addMemory() {
+  const text = ($('mem-text').value || '').trim();
+  if (text.length < 2) return;
+  const res = await api('/api/memory', { method: 'POST', body: { text } });
+  if (!res.ok) { alert(reasonText(res.body && res.body.detail, res.status)); return; }
+  renderSettings();
+}
+async function deleteMemory(index) {
+  const res = await api('/api/memory?index=' + index, { method: 'DELETE' });
+  if (!res.ok) { alert(reasonText(res.body && res.body.detail, res.status)); return; }
+  renderSettings();
+}
 async function clearMemory() {
   if (!confirm('متأكد من مسح الذاكرة؟')) return;
   const res = await api('/api/memory/clear', { method: 'POST', body: { user_id: state.user.id } });

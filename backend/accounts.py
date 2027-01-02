@@ -577,6 +577,20 @@ class Accounts:
                 "items": list(memory.get("items") or []),
             }
 
+    def delete_memory(self, user_id: str, index: int) -> bool:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return False
+            memory = user.setdefault("memory", {"items": [], "summary": ""})
+            items = list(memory.get("items") or [])
+            if index < 0 or index >= len(items):
+                return False
+            items.pop(index)
+            memory["items"] = items
+            self._flush()
+            return True
+
     def clear_memory(self, user_id: str) -> None:
         with self._lock:
             user = self._data["users"].get((user_id or "").strip())

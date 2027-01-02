@@ -291,6 +291,58 @@ async def _translate(ctx: Context, text: str = "", target: str = "العربية
     return {"translation": text_out, "target": target}
 
 
+
+def _safe_ws_path(ctx: Context, path: str):
+    return ctx.resolve((path or "").lstrip("/"))
+
+
+async def _read_document(ctx: Context, path: str = "", **_) -> Dict[str, Any]:
+    """Extracts text from PDF / Word / Excel / PowerPoint inside the workspace."""
+    try:
+        import files as filetools
+    except ImportError:
+        from . import files as filetools
+    target = _safe_ws_path(ctx, path)
+    if not target.exists():
+        raise ToolError("file_not_found")
+    text = await filetools.extract_text(target, "", getattr(ctx.settings, "ai_key", "") or "")
+    return {"path": path, "chars": len(text), "text": text[:12000]}
+
+
+async def _csv_stats(ctx: Context, path: str = "", **_) -> Dict[str, Any]:
+    """Reads a CSV from the workspace and returns row/column counts and numeric summaries."""
+    import csv as csv_module
+    target = _safe_ws_path(ctx, path)
+    if not target.exists():
+        raise ToolError("file_not_found")
+    with target.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+        rows = list(csv_module.DictReader(handle))
+    if not rows:
+        return {"path": path, "rows": 0, "columns": []}
+    columns = list(rows[0].keys())
+    summary: Dict[str, Any] = {}
+    for column in columns[:20]:
+        values = [row.get(column, "") for row in rows]
+        numbers = []
+        for value in values:
+            try:
+                numbers.append(float(str(value).replace(",", "")))
+            except (TypeError, ValueError):
+                continue
+        if numbers and len(numbers) >= max(2, len(values) // 2):
+            summary[column] = {
+                "type": "number",
+                "count": len(numbers),
+                "min": min(numbers),
+                "max": max(numbers),
+                "avg": round(sum(numbers) / len(numbers), 3),
+            }
+        else:
+            unique = len({v for v in values if str(v).strip()})
+            summary[column] = {"type": "text", "unique": unique, "sample": values[:3]}
+    return {"path": path, "rows": len(rows), "columns": columns, "summary": summary}
+
+
 def _obj(properties: Dict[str, Any], required: List[str] | None = None) -> Dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required or []}
 
@@ -313,6 +365,8 @@ TOOLS: Dict[str, Tool] = {
         Tool("list_tasks", "عرض آخر المهام.", _obj({}), _list_tasks),
         Tool("run_code", "تشغيل كود قصير في ساندبوكس خارجي وإرجاع الناتج.", _obj({"code": {"type": "string"}, "language": {"type": "string"}, "stdin": {"type": "string"}}, ["code"]), _run_code),
         Tool("translate", "ترجمة نص لأي لغة (مجاني بالموديل الحالي).", _obj({"text": {"type": "string"}, "target": {"type": "string"}}, ["text"]), _translate),
+        Tool("read_document", "قراءة نص من PDF أو Word أو Excel أو PowerPoint في مساحة العمل.", _obj({"path": {"type": "string"}}, ["path"]), _read_document),
+        Tool("csv_stats", "تحليل ملف CSV: عدد الصفوف والأعمدة وإحصاءات كل عمود.", _obj({"path": {"type": "string"}}, ["path"]), _csv_stats),
         Tool("propose_deploy", "اقتراح نشر مشروع (يحتاج موافقة المالك).", _obj({"project": {"type": "string"}, "target": {"type": "string"}}), _propose_deploy),
     ]
 }

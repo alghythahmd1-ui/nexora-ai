@@ -474,6 +474,25 @@ def get_memory(user_id: str = Query(default=""), request: Request = None) -> Dic
     return accounts.memory_for(token_user or user_id)
 
 
+class MemoryIn(BaseModel):
+    text: str = Field(min_length=2, max_length=300)
+
+
+@app.post("/api/memory")
+def add_memory(req: MemoryIn, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    accounts.add_memory(user_id, req.text)
+    return accounts.memory_for(user_id)
+
+
+@app.delete("/api/memory")
+def delete_memory(index: int = Query(default=-1), request: Request = None) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    if not accounts.delete_memory(user_id, index):
+        raise HTTPException(status_code=404, detail="not_found")
+    return accounts.memory_for(user_id)
+
+
 @app.post("/api/memory/clear")
 def clear_memory(req: DeleteAccountRequest, request: Request) -> Dict[str, Any]:
     payload = authlib.read_token(authlib.bearer(request.headers))

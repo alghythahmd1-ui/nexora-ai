@@ -88,6 +88,77 @@ async def _image_text(path: Path, api_key: str, model: str = "gemini-3.5-flash-l
         return ""
 
 
+
+
+def _zip_text(path: Path, member: str) -> str:
+    """Pulls readable text out of one XML part of an Office file (stdlib only)."""
+    import re
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            raw = bundle.read(member).decode("utf-8", "replace")
+    except Exception:
+        return ""
+    raw = re.sub(r"</w:p>|</a:p>", "\n", raw)
+    text = re.sub(r"<[^>]+>", " ", raw)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
+def docx_text(path: Path) -> str:
+    return _zip_text(path, "word/document.xml")[:20000]
+
+
+def pptx_text(path: Path) -> str:
+    import re
+    import zipfile
+    chunks = []
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            slides = sorted(n for n in bundle.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n))
+            for name in slides[:60]:
+                raw = bundle.read(name).decode("utf-8", "replace")
+                text = re.sub(r"<[^>]+>", " ", raw)
+                text = re.sub(r"\s{2,}", " ", text).strip()
+                if text:
+                    chunks.append(f"[{name.split('/')[-1]}] {text}")
+    except Exception:
+        return ""
+    return "\n".join(chunks)[:20000]
+
+
+def xlsx_text(path: Path) -> str:
+    """Sheets as CSV-ish rows using sharedStrings + sheet XML (stdlib only)."""
+    import re
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            shared = []
+            if "xl/sharedStrings.xml" in bundle.namelist():
+                raw = bundle.read("xl/sharedStrings.xml").decode("utf-8", "replace")
+                shared = [re.sub(r"<[^>]+>", "", item) for item in re.findall(r"<si>(.*?)</si>", raw, re.S)]
+            sheets = sorted(n for n in bundle.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
+            lines = []
+            for name in sheets[:12]:
+                raw = bundle.read(name).decode("utf-8", "replace")
+                lines.append(f"== {name.split('/')[-1]} ==")
+                for row in re.findall(r"<row[^>]*>(.*?)</row>", raw, re.S)[:400]:
+                    cells = []
+                    for cell in re.findall(r"<c[^>]*?(?: t=\"(\w+)\")?[^>]*>(.*?)</c>", row, re.S):
+                        kind, body = cell
+                        value = re.sub(r"<[^>]+>", "", body)
+                        if kind == "s":
+                            try:
+                                value = shared[int(value)]
+                            except (ValueError, IndexError):
+                                pass
+                        cells.append(value)
+                    if any(c.strip() for c in cells):
+                        lines.append(",".join(cells))
+    except Exception:
+        return ""
+    return "\n".join(lines)[:20000]
+
+
 async def extract_text(path: Path, mime: str, api_key: str = "") -> str:
     suffix = path.suffix.lower()
     if suffix == ".pdf" or mime == "application/pdf":
