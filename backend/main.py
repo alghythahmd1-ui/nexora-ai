@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -224,6 +225,25 @@ def _admin_guard(key: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Turns pydantic errors into one readable Arabic line the app can show."""
+    messages = []
+    for err in exc.errors():
+        field = ".".join(str(part) for part in err.get("loc", []) if part != "body")
+        kind = err.get("type", "")
+        if field == "password" and kind == "string_too_short":
+            messages.append("كلمة السر لازم 8 حروف على الأقل")
+        elif field == "password":
+            messages.append("كلمة السر مش مقبولة (8 إلى 128 حرف)")
+        elif kind == "missing":
+            messages.append(f"الحقل مطلوب: {field}")
+        else:
+            messages.append(f"قيمة غير صحيحة في: {field}")
+    detail = " · ".join(dict.fromkeys(messages)) or "الطلب غير مكتمل"
+    return JSONResponse(status_code=422, content={"detail": detail, "errors": exc.errors()[:5]})
+
+
 @app.exception_handler(Exception)
 async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
     log.exception("unhandled error on %s", request.url.path)
@@ -332,7 +352,10 @@ def auth_register(req: RegisterRequest, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
     if _key_limited("register:" + ip, 10):
         raise HTTPException(status_code=429, detail="rate_limited")
-    user = accounts.register(req.device_id or "", req.name or "")
+    wanted = (req.device_id or "").strip()
+    if wanted and accounts.has_password(wanted):
+        raise HTTPException(status_code=409, detail="email_taken")
+    user = accounts.register(wanted, req.name or "")
     if req.password:
         accounts.set_password(user["id"], req.password)
         user = accounts.get(user["id"]) or user

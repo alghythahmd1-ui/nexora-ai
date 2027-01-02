@@ -74,7 +74,7 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
   <p class="muted" id="auth-hint">سجّل دخولك أو اعمل حساب جديد.</p>
   <div style="display:grid;gap:8px;margin-top:10px">
     <input id="auth-email" placeholder="الإيميل أو اسم المستخدم" autocomplete="username">
-    <input id="auth-pass" type="password" placeholder="كلمة السر (6 حروف على الأقل)" autocomplete="current-password">
+    <input id="auth-pass" type="password" placeholder="كلمة السر (8 حروف على الأقل)" autocomplete="current-password">
     <div class="row">
       <button onclick="doAuth('login')">دخول</button>
       <button class="ghost" onclick="doAuth('register')">حساب جديد</button>
@@ -137,13 +137,48 @@ async function api(path, options) {
 
 function saveChats() { localStorage.setItem('nexora_chats', JSON.stringify(state.chats.slice(0, 40))); }
 
+function reasonText(detail, status) {
+  if (Array.isArray(detail)) {
+    const first = detail[0] || {};
+    const field = (first.loc || []).slice(-1)[0] || '';
+    if (field === 'password') return 'كلمة السر لازم 8 حروف على الأقل';
+    return first.msg || 'البيانات مش مكتملة';
+  }
+  const map = {
+    unknown_user: 'مفيش حساب بالاسم ده — اضغط «حساب جديد» الأول',
+    email_taken: 'الاسم/الإيميل ده مستخدم بالفعل — سجّل دخول أو استخدم إيميل تاني',
+    email_invalid: 'صيغة الإيميل مش صح — مثال: name@example.com',
+    server_error: 'الخادم مشغول دلوقتي — استنى ثانية وجرب تاني',
+    no_password: 'الحساب ده ملوش كلمة سر — اعمل حساب جديد بنفس الاسم',
+    bad_password: 'كلمة السر غلط',
+    locked: 'الحساب مقفول 10 دقايق بعد محاولات دخول كتير',
+    rate_limited: 'محاولات كتير من نفس الشبكة — استنى دقيقة وجرب',
+    token_required: 'لازم تسجل دخول تاني',
+    account_disabled: 'الحساب موقوف — كلم الدعم',
+  };
+  if (typeof detail === 'string') return map[detail] || detail;
+  return status ? ('خطأ رقم ' + status) : 'حصل خطأ غير متوقع';
+}
+
 function doAuth(kind) {
   const device_id = $('auth-email').value.trim();
   const password = $('auth-pass').value;
-  if (!device_id || password.length < 6) { $('auth-hint').textContent = 'اكتب إيميل وكلمة سر 6 حروف على الأقل'; return; }
+  if (!device_id) { $('auth-hint').textContent = 'اكتب الإيميل أو اسم المستخدم'; return; }
+  if (device_id.includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(device_id)) {
+    $('auth-hint').textContent = 'صيغة الإيميل مش صح — مثال: name@example.com';
+    return;
+  }
+  if (!device_id.includes('@') && device_id.length < 3) {
+    $('auth-hint').textContent = 'اسم المستخدم لازم 3 حروف على الأقل';
+    return;
+  }
+  if (password.length < 8) { $('auth-hint').textContent = 'كلمة السر لازم 8 حروف على الأقل'; return; }
+  $('auth-hint').textContent = 'بنتأكد…';
   api('/api/auth/' + kind, { method: 'POST', body: { device_id, password, name: device_id.split('@')[0] } })
+    .catch(() => ({ ok: false, status: 0, body: null }))
     .then((res) => {
-      if (!res.ok) { $('auth-hint').textContent = 'فشل: ' + (res.body && res.body.detail || res.status); return; }
+      if (res.status === 0) { $('auth-hint').textContent = 'الخادم مشغول أو النت واقف — استنى ثانية وجرب تاني'; return; }
+      if (!res.ok) { $('auth-hint').textContent = 'فشل: ' + reasonText(res.body && res.body.detail, res.status); return; }
       state.token = res.body.token;
       state.user = res.body.user;
       localStorage.setItem('nexora_token', state.token);

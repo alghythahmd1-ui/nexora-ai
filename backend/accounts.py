@@ -212,6 +212,11 @@ class Accounts:
             self._flush()
             return dict(self._data["settings"])
 
+    def has_password(self, user_id: str) -> bool:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            return bool(user and user.get("password"))
+
     def set_password(self, user_id: str, password: str) -> bool:
         try:
             from auth import hash_password as _hash

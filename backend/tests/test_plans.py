@@ -64,3 +64,12 @@ def test_admin_log_and_notifications(tmp_path):
     acc.add_notification("صيانة الليلة 2ص")
     assert acc.notifications()[0]["text"].startswith("صيانة")
     assert acc.notifications("u-other")[0]["audience"] == "all"
+
+
+def test_password_presence_and_duplicate_guard(tmp_path):
+    acc = make(tmp_path)
+    acc.register("ahmed@test", "أحمد")
+    assert acc.has_password("ahmed@test") is False
+    acc.set_password("ahmed@test", "12345678")
+    assert acc.has_password("ahmed@test") is True
+    assert acc.has_password("nobody@test") is False
