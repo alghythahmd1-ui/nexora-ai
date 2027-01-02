@@ -375,7 +375,7 @@ async def agent_run(req: AgentRequest, request: Request) -> JSONResponse:
 @app.post("/api/auth/register")
 def auth_register(req: RegisterRequest, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("register:" + ip, 10):
+    if _key_limited("register:" + ip, 30):
         raise HTTPException(status_code=429, detail="rate_limited")
     wanted = (req.device_id or "").strip()
     if wanted and accounts.has_password(wanted):
@@ -390,7 +390,7 @@ def auth_register(req: RegisterRequest, request: Request) -> Dict[str, Any]:
 @app.post("/api/auth/guest")
 def auth_guest(request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("guest:" + ip, 5):
+    if _key_limited("guest:" + ip, 20):
         raise HTTPException(status_code=429, detail="rate_limited")
     user = accounts.register_guest()
     return {"user": user, "token": authlib.issue_token(user["id"]), "guest": True}
@@ -399,7 +399,7 @@ def auth_guest(request: Request) -> Dict[str, Any]:
 @app.post("/api/auth/login")
 def auth_login(req: LoginRequest, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("login:" + ip, 10):
+    if _key_limited("login:" + ip, 30):
         raise HTTPException(status_code=429, detail="rate_limited")
     result = accounts.login(req.device_id, req.password)
     if not result["ok"]:
@@ -453,7 +453,7 @@ async def upload_file(req: UploadIn, request: Request) -> Dict[str, Any]:
     import base64
 
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("upload:" + ip, 20):
+    if _key_limited("upload:" + ip, 40):
         raise HTTPException(status_code=429, detail="rate_limited")
     try:
         raw = base64.b64decode(req.data, validate=False)
@@ -597,7 +597,7 @@ def _require_user(request: Request) -> str:
 @app.post("/api/jobs")
 async def create_job(req: JobIn, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("job:" + ip, 6):
+    if _key_limited("job:" + ip, 12):
         raise HTTPException(status_code=429, detail="rate_limited")
     raw_token = authlib.bearer(request.headers)
     payload = authlib.read_token(raw_token) if raw_token else None
@@ -648,7 +648,7 @@ def list_agents() -> Dict[str, Any]:
 @app.post("/api/orchestrate")
 async def orchestrate(req: JobIn, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("orch:" + ip, 8):
+    if _key_limited("orch:" + ip, 12):
         raise HTTPException(status_code=429, detail="rate_limited")
     raw_token = authlib.bearer(request.headers)
     payload = authlib.read_token(raw_token) if raw_token else None
@@ -758,7 +758,7 @@ class SandboxIn(BaseModel):
 async def sandbox_run(req: SandboxIn, request: Request) -> Dict[str, Any]:
     user_id = _require_user(request)
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("sbrun:" + ip, 12):
+    if _key_limited("sbrun:" + ip, 20):
         raise HTTPException(status_code=429, detail="rate_limited")
     quota = accounts.check_quota(user_id, "sandbox")
     if not quota.get("allowed"):
@@ -852,7 +852,7 @@ def create_document(req: DocIn, request: Request) -> Response:
     """Builds a real .docx or .xlsx the user can download and open."""
     user_id = _require_user(request)
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("docs:" + ip, 20):
+    if _key_limited("docs:" + ip, 30):
         raise HTTPException(status_code=429, detail="rate_limited")
     if not (req.title.strip() or req.text.strip()):
         raise HTTPException(status_code=400, detail="empty_document")
@@ -1053,7 +1053,7 @@ def preview_project(key: str, path: str = ""):
 async def run_project_file(project_id: str, req: ProjectRunIn, request: Request) -> Dict[str, Any]:
     user_id = _require_user(request)
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("run:" + ip, 10):
+    if _key_limited("run:" + ip, 20):
         raise HTTPException(status_code=429, detail="rate_limited")
     quota = accounts.check_quota(user_id, "sandbox")
     if not quota.get("allowed"):
@@ -1096,7 +1096,7 @@ def plans() -> Dict[str, Any]:
 @app.post("/api/payment/request")
 def payment_request(req: PaymentRequestIn, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
-    if _key_limited("pay:" + ip, 5):
+    if _key_limited("pay:" + ip, 10):
         raise HTTPException(status_code=429, detail="rate_limited")
     if len(req.image or "") > 400000:
         raise HTTPException(status_code=413, detail="image_too_large")
