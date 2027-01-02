@@ -198,6 +198,8 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
     <div class="topbar">
       <button class="ghost icon" id="menu-btn" onclick="toggleSide()">☰</button>
       <div class="title" id="top-title">محادثة جديدة</div>
+      <button class="ghost icon" onclick="toggleArchive()" title="المحادثات المؤرشفة">🗄</button>
+      <button class="ghost icon" onclick="exportChat()" title="تنزيل المحادثة">⬇</button>
       <span class="chip" id="plan-chip"></span>
     </div>
     <div class="scroll" id="view"></div>
@@ -217,6 +219,7 @@ const state = {
   attached: null,
   toolsSel: null,
   provider: null,
+  showArchived: false,
 };
 
 const ROTATIONS = [
@@ -352,8 +355,27 @@ async function boot() {
   else { renderEmptyChat(); }
 }
 
+async function toggleArchive() {
+  state.showArchived = !state.showArchived;
+  await loadConversations();
+  if (state.showArchived) alert('بتعرض المحادثات المؤرشفة — اضغط تاني للرجوع.');
+}
+
+function exportChat() {
+  if (!state.conv) { alert('افتح محادثة الأول'); return; }
+  const lines = [`# ${state.conv.title}`, ''];
+  for (const m of state.conv.messages || []) {
+    lines.push(m.role === 'user' ? '**أنا:** ' + m.text : '**NEXORA:** ' + m.text, '');
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = (state.conv.title || 'nexora-chat') + '.md'; a.click();
+  URL.revokeObjectURL(url);
+}
+
 async function loadConversations() {
-  const res = await api('/api/conversations');
+  const res = await api('/api/conversations' + (state.showArchived ? '?archived=true' : ''));
   state.convs = (res.body && res.body.conversations) || [];
   renderConvs();
 }
@@ -370,7 +392,7 @@ function renderConvs(filter) {
       <div class="acts">
         <button onclick="event.stopPropagation();renameConv('${esc(c.id)}')">إعادة تسمية</button>
         <button onclick="event.stopPropagation();pinConv('${esc(c.id)}',${c.pinned ? 'false' : 'true'})">${c.pinned ? 'إلغاء التثبيت' : 'تثبيت'}</button>
-        <button onclick="event.stopPropagation();archiveConv('${esc(c.id)}')">أرشفة</button>
+        <button onclick="event.stopPropagation();archiveConv('${esc(c.id)}',${c.archived ? 'false' : 'true'})">${c.archived ? 'رجّع' : 'أرشفة'}</button>
         <button onclick="event.stopPropagation();deleteConv('${esc(c.id)}')">حذف</button>
       </div>
     </div>`).join('') || '<p class="muted" style="padding:8px">مفيش محادثات — ابدأ واحدة جديدة.</p>';
@@ -406,11 +428,11 @@ async function pinConv(id, pinned) {
   await api('/api/conversations/' + id, { method: 'PATCH', body: { pinned } });
   await loadConversations();
 }
-async function archiveConv(id) {
-  await api('/api/conversations/' + id, { method: 'PATCH', body: { archived: true } });
-  if (state.conv && state.conv.id === id) state.conv = null;
+async function archiveConv(id, archived) {
+  await api('/api/conversations/' + id, { method: 'PATCH', body: { archived: archived !== false } });
+  if (state.conv && state.conv.id === id && archived !== false) state.conv = null;
   await loadConversations();
-  renderEmptyChat();
+  if (!state.conv) renderEmptyChat();
 }
 async function deleteConv(id) {
   if (!confirm('تحذف المحادثة نهائي؟')) return;
