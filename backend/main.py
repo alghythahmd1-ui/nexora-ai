@@ -396,6 +396,30 @@ def auth_guest(request: Request) -> Dict[str, Any]:
     return {"user": user, "token": authlib.issue_token(user["id"]), "guest": True}
 
 
+class UpgradeIn(BaseModel):
+    device_id: str = Field(min_length=3, max_length=80)
+    password: str = Field(min_length=8, max_length=128)
+
+
+@app.post("/api/auth/upgrade")
+def auth_upgrade(req: UpgradeIn, request: Request) -> Dict[str, Any]:
+    """Guest -> real account, keeping conversations, projects and memory."""
+    guest_id = _require_user(request)
+    result = accounts.upgrade_guest(guest_id, req.device_id, req.password)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("reason") or "upgrade_failed")
+    new_id = result["user"]["id"]
+    accounts.set_password(new_id, req.password)
+    moved_convs = conversations.migrate(guest_id, new_id)
+    moved_projects = projects.migrate(guest_id, new_id)
+    accounts.log_admin("guest_upgrade", f"{guest_id} -> {new_id}")
+    return {
+        "user": accounts.get(new_id),
+        "token": authlib.issue_token(new_id),
+        "migrated": {"conversations": moved_convs, "projects": moved_projects},
+    }
+
+
 @app.post("/api/auth/login")
 def auth_login(req: LoginRequest, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"

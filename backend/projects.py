@@ -214,6 +214,18 @@ class Projects:
             return True
 
     # ------------------------------------------------------------- files
+    def migrate(self, old_user: str, new_user: str) -> int:
+        """Moves everything a guest made onto the account they just created."""
+        moved = 0
+        with self._lock:
+            for item in self._data["projects"]:
+                if item.get("user_id") == old_user:
+                    item["user_id"] = new_user
+                    moved += 1
+            if moved:
+                self._flush()
+        return moved
+
     def share_key(self, user_id: str, project_id: str) -> Optional[str]:
         """Creates (or returns) the public preview key for a project."""
         with self._lock:

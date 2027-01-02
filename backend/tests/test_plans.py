@@ -123,3 +123,14 @@ def test_guest_account_has_three_messages(tmp_path):
     assert guest["id"].startswith("guest-")
     allowed = [acc.check_and_count(guest["id"])["allowed"] for _ in range(4)]
     assert allowed == [True, True, True, False]
+
+
+def test_guest_upgrade_keeps_identity(tmp_path):
+    acc = make(tmp_path)
+    guest = acc.register_guest()
+    result = acc.upgrade_guest(guest["id"], "ahmed@test", "12345678")
+    assert result["ok"] is True
+    assert acc.get("ahmed@test")["id"] == "ahmed@test"
+    assert acc.get(guest["id"]) is None
+    again = acc.upgrade_guest(guest["id"], "x@test", "12345678")
+    assert again["ok"] is False

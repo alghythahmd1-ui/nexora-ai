@@ -242,6 +242,25 @@ class Accounts:
             self._flush()
             return self.public(user)
 
+    def upgrade_guest(self, guest_id: str, new_id: str, password: str) -> Dict[str, Any]:
+        """Turns a guest account into a real one, keeping everything it made."""
+        new_id = (new_id or "").strip()[:80]
+        with self._lock:
+            user = self._data["users"].get((guest_id or "").strip())
+            if user is None:
+                return {"ok": False, "reason": "unknown_user"}
+            if not user.get("guest"):
+                return {"ok": False, "reason": "not_guest"}
+            if not new_id or new_id in self._data["users"]:
+                return {"ok": False, "reason": "email_taken"}
+            user["id"] = new_id
+            user["guest"] = False
+            user["name"] = new_id.split("@")[0][:60] or user.get("name", "مستخدم")
+            self._data["users"][new_id] = user
+            self._data["users"].pop(guest_id, None)
+            self._flush()
+            return {"ok": True, "user": self.public(user), "old_id": guest_id}
+
     def has_password(self, user_id: str) -> bool:
         with self._lock:
             user = self._data["users"].get((user_id or "").strip())

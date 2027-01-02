@@ -36,3 +36,12 @@ def test_search(tmp_path):
     store.append("u1", conv["id"], "user", "عايز خطة تسويق لتطبيق")
     assert store.search("u1", "تسويق")
     assert store.search("u1", "حاجة مش موجودة") == []
+
+
+def test_migrate_moves_conversations(tmp_path):
+    store = make(tmp_path)
+    conv = store.create("guest-abc")
+    store.append("guest-abc", conv["id"], "user", "أهلاً")
+    assert store.migrate("guest-abc", "ahmed@test") == 1
+    assert store.list("guest-abc") == []
+    assert store.list("ahmed@test")[0]["messages_count"] == 1

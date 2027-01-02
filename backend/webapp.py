@@ -1056,6 +1056,13 @@ async function renderSettings() {
   const me = await api('/api/auth/me');
   if (me.ok) state.user = me.body.user;
   $('view').innerHTML = `<div class="page">
+    ${state.user.id.startsWith('guest-') ? `<div class="card glass"><b>احفظ حسابك</b>
+      <p class="muted">انت داخل كزائر. اعمل حساب بكلمة سر وهتاخد محادثاتك ومشاريعك معاك.</p>
+      <div class="row" style="margin-top:9px">
+        <input id="up-id" placeholder="إيميل أو اسم مستخدم" style="flex:1">
+        <input id="up-pass" type="password" placeholder="كلمة سر 8 حروف+" style="flex:1">
+        <button onclick="upgradeAccount()">احفظ الحساب</button>
+      </div><p class="muted" id="up-hint"></p></div>` : ''}
     <div class="card glass"><b>الحساب</b>
       <div class="grid" style="margin-top:9px">
         <div class="stat"><b style="font-size:14px">${esc(state.user.name)}</b><span>${esc(state.user.id)}</span></div>
@@ -1111,6 +1118,21 @@ function saveVoice() {
   localStorage.setItem('nexora_voice', $('voice-pick').value || '');
   localStorage.setItem('nexora_rate', $('rate-pick').value || '1');
   alert('اتحفظ — هيتطبق على زر سماع');
+}
+
+async function upgradeAccount() {
+  const device_id = ($('up-id').value || '').trim();
+  const password = $('up-pass').value || '';
+  if (device_id.length < 3) { $('up-hint').textContent = 'اكتب إيميل أو اسم مستخدم'; return; }
+  if (password.length < 8) { $('up-hint').textContent = 'كلمة السر لازم 8 حروف على الأقل'; return; }
+  const res = await api('/api/auth/upgrade', { method: 'POST', body: { device_id, password } });
+  if (!res.ok) { $('up-hint').textContent = reasonText(res.body && res.body.detail, res.status); return; }
+  state.token = res.body.token;
+  state.user = res.body.user;
+  localStorage.setItem('nexora_token', state.token);
+  $('up-hint').textContent = 'اتحفظ — محادثاتك (' + res.body.migrated.conversations + ') ومشاريعك (' + res.body.migrated.projects + ') معاك.';
+  $('plan-chip').textContent = state.user.plan_name || state.user.plan;
+  setTimeout(() => renderSettings(), 1200);
 }
 
 async function sendTicket() {
