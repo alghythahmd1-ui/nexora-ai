@@ -470,6 +470,8 @@ def _require_user(request: Request) -> str:
     user_id = str(payload.get("sub") or "")
     if not user_id:
         raise HTTPException(status_code=401, detail="token_required")
+    if accounts.is_disabled(user_id):
+        raise HTTPException(status_code=403, detail="account_disabled")
     return user_id
 
 
@@ -774,7 +776,9 @@ async def admin_update_plans(request: Request, x_nexora_admin_key: Optional[str]
     changes = body.get("plans") if isinstance(body, dict) else None
     if not isinstance(changes, dict):
         raise HTTPException(status_code=400, detail="bad_body")
-    return {"plans": accounts.update_plans(changes)}
+    updated = accounts.update_plans(changes)
+    accounts.log_admin("plans_updated", ", ".join(sorted(changes)))
+    return {"plans": updated}
 
 
 @app.post("/api/admin/users/{user_id}/plan")
@@ -786,7 +790,55 @@ async def admin_set_user_plan(user_id: str, request: Request, x_nexora_admin_key
     user = accounts.set_plan(user_id, tier, days)
     if not user:
         raise HTTPException(status_code=404, detail="not_found")
+    accounts.log_admin("user_plan", f"{user_id} -> {tier} ({days or 'default'} days)")
     return {"user": user}
+
+
+@app.get("/api/admin/users")
+def admin_users(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"users": accounts.list_users(), "stats": accounts.stats()}
+
+
+@app.post("/api/admin/users/{user_id}/status")
+async def admin_user_status(user_id: str, request: Request, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    body = await request.json()
+    user = accounts.set_disabled(user_id, bool((body or {}).get("disabled")))
+    if not user:
+        raise HTTPException(status_code=404, detail="not_found")
+    accounts.log_admin("user_status", f"{user_id} disabled={user['disabled']}")
+    return {"user": user}
+
+
+@app.get("/api/admin/audit")
+def admin_audit(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"log": accounts.admin_log()}
+
+
+@app.get("/api/admin/notifications")
+def admin_notifications(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"notifications": accounts.notifications()}
+
+
+@app.post("/api/admin/notifications")
+async def admin_add_notification(request: Request, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    body = await request.json()
+    text = str((body or {}).get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text_required")
+    item = accounts.add_notification(text, str((body or {}).get("audience") or "all"))
+    accounts.log_admin("notification", text[:120])
+    return {"notification": item}
+
+
+@app.get("/api/notifications")
+def my_notifications(request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    return {"notifications": accounts.notifications(user_id)}
 
 
 @app.post("/api/admin/settings")
@@ -810,7 +862,9 @@ def admin_overview(x_nexora_admin_key: Optional[str] = Header(default=None), key
         "model": settings.ai_model or ("auto" if settings.ai_enabled else "not-configured"),
         "owner_telegram_id": settings.owner_telegram_id,
         "tools": [tool.name for tool in TOOLS.values()],
-        "stats": store.stats(),
+        "stats": {**store.stats(), **accounts.stats()},
+        "plans": accounts.plans(),
+        "agents": orchestrator_module.catalog(),
         "notes": store.notes(10),
         "workspace": str(workspace),
     }

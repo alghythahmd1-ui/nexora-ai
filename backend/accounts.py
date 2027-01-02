@@ -152,7 +152,13 @@ class Accounts:
 
     # ------------------------------------------------------------------ io
     def _empty(self) -> Dict[str, Any]:
-        return {"users": {}, "payments": [], "settings": dict(DEFAULT_SETTINGS)}
+        return {
+            "users": {},
+            "payments": [],
+            "settings": dict(DEFAULT_SETTINGS),
+            "admin_log": [],
+            "notifications": [],
+        }
 
     def _load(self) -> Dict[str, Any]:
         try:
@@ -169,6 +175,8 @@ class Accounts:
             if key in plans and isinstance(value, dict):
                 plans[key] = {**plans[key], **value}
         base["settings"]["plans"] = plans
+        base.setdefault("admin_log", [])
+        base.setdefault("notifications", [])
         return base
 
     def _flush(self) -> None:
@@ -260,6 +268,7 @@ class Accounts:
                     "pro_until": 0.0,
                     "day": _today(),
                     "used_today": 0,
+                    "disabled": False,
                     "created_at": _now(),
                 }
                 self._data["users"][device_id] = user
@@ -288,6 +297,8 @@ class Accounts:
             "id": user["id"],
             "name": user.get("name", "مستخدم"),
             "plan": tier,
+            "disabled": bool(user.get("disabled")),
+            "created_at": user.get("created_at", ""),
             "plan_name": spec.get("name_ar", tier),
             "plan_until": float(user.get("plan_until") or user.get("pro_until") or 0) if tier != "free" else 0,
             "used_today": used,
@@ -396,6 +407,58 @@ class Accounts:
                         plans[tier][field] = patch[field][:40]
             self._flush()
             return dict(plans)
+
+    # ------------------------------------------------------------ owner ops
+    def is_disabled(self, user_id: str) -> bool:
+        user = self._data["users"].get((user_id or "").strip())
+        return bool(user and user.get("disabled"))
+
+    def list_users(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._lock:
+            users = list(self._data["users"].values())
+            users.sort(key=lambda u: u.get("created_at", ""), reverse=True)
+            return [self.public(u) for u in users[:limit]]
+
+    def set_disabled(self, user_id: str, disabled: bool) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return None
+            user["disabled"] = bool(disabled)
+            self._flush()
+            return self.public(user)
+
+    def log_admin(self, action: str, detail: str = "") -> Dict[str, Any]:
+        with self._lock:
+            entry = {"action": str(action)[:60], "detail": str(detail)[:300], "at": _now()}
+            self._data["admin_log"].insert(0, entry)
+            del self._data["admin_log"][200:]
+            self._flush()
+            return entry
+
+    def admin_log(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            return list(self._data["admin_log"][:limit])
+
+    def add_notification(self, text: str, audience: str = "all") -> Dict[str, Any]:
+        with self._lock:
+            item = {
+                "id": "ntf-" + uuid.uuid4().hex[:8],
+                "text": str(text)[:400],
+                "audience": str(audience or "all")[:40],
+                "at": _now(),
+            }
+            self._data["notifications"].insert(0, item)
+            del self._data["notifications"][100:]
+            self._flush()
+            return item
+
+    def notifications(self, user_id: str = "", limit: int = 20) -> List[Dict[str, Any]]:
+        with self._lock:
+            items = self._data["notifications"]
+            if user_id:
+                items = [n for n in items if n.get("audience") in ("all", user_id)]
+            return list(items[:limit])
 
     # ------------------------------------------------------------ payments
     def request_payment(
@@ -547,17 +610,14 @@ class Accounts:
     def stats(self) -> Dict[str, Any]:
         with self._lock:
             users = list(self._data["users"].values())
-            now = time.time()
-            pro = sum(
-                1
-                for u in users
-                if u.get("plan") == "pro" and float(u.get("pro_until") or 0) > now
-            )
+            paid = [u for u in users if self._active_plan(u) != "free"]
             pending = sum(1 for p in self._data["payments"] if p.get("status") == "pending")
             return {
                 "users": len(users),
-                "pro": pro,
-                "free": len(users) - pro,
+                "paid_users": len(paid),
+                "pro": len(paid),
+                "free": len(users) - len(paid),
                 "pending_payments": pending,
+                "disabled": sum(1 for u in users if u.get("disabled")),
                 "settings": dict(self._data["settings"]),
             }

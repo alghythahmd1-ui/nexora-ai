@@ -58,6 +58,10 @@ PANEL_HTML = """<!doctype html>
       <button data-tab="errors">الأخطاء</button>
       <button data-tab="files">الملفات</button>
       <button data-tab="payments">الاشتراكات</button>
+      <button data-tab="users">المستخدمين</button>
+      <button data-tab="plans">الباقات</button>
+      <button data-tab="notifications">الإشعارات</button>
+      <button data-tab="audit">سجل الإدارة</button>
       <button data-tab="providers">المزوّدين</button>
       <button data-tab="logout" class="ghost">خروج</button>
     </div>
@@ -187,6 +191,63 @@ async function render(overview) {
       <div class="card"><b>طلبات الاشتراك</b>${cards || '<p class="muted">مفيش طلبات لسه</p>'}</div>`;
     return;
   }
+  if (state.tab === 'users') {
+    const res = await api('/api/admin/users');
+    const users = res.body.users || [];
+    const stats = res.body.stats || {};
+    $('content').innerHTML = `
+      <div class="card"><div class="grid">
+        <div class="stat"><b>${esc(stats.users ?? users.length)}</b><span>مستخدمين</span></div>
+        <div class="stat"><b>${esc(stats.paid_users ?? 0)}</b><span>مشتركين مدفوعين</span></div>
+        <div class="stat"><b>${esc(stats.pending_payments ?? 0)}</b><span>مدفوعات معلقة</span></div>
+        <div class="stat"><b>${esc(stats.disabled ?? 0)}</b><span>موقوفين</span></div>
+      </div></div>
+      <div class="card"><b>المستخدمين (${users.length})</b>
+      ${users.map((u) => `<div class="item">
+        <div><b>${esc(u.name || 'مستخدم')}</b> <span class="muted">${esc(u.id)} · ${esc(u.created_at || '')}</span></div>
+        <div class="muted">الباقة: ${esc(u.plan)} · استخدم اليوم: ${esc(u.used_today)}${u.daily_limit ? ' / ' + esc(u.daily_limit) : ' (غير محدود)'}${u.disabled ? ' · موقوف' : ''}</div>
+        <div class="row" style="margin-top:6px">
+          ${['free','plus','pro','business','enterprise'].map((t) => `<button class="ghost" onclick="setUserPlan('${esc(u.id)}','${t}')">${t}</button>`).join('')}
+          <button class="ghost" onclick="toggleUser('${esc(u.id)}', ${u.disabled ? 'false' : 'true'})">${u.disabled ? 'تفعيل' : 'إيقاف'}</button>
+        </div>
+      </div>`).join('') || '<p class="muted">لا يوجد مستخدمين بعد</p>'}</div>`;
+    return;
+  }
+  if (state.tab === 'plans') {
+    const res = await api('/api/admin/plans');
+    const plans = res.body.plans || {};
+    $('content').innerHTML = `<div class="card"><b>الباقات والأسعار (${esc(res.body.currency || 'EGP')})</b>
+      <p class="muted">الصفر معناها غير محدود. عدّل الأرقام واضغط حفظ.</p>
+      ${Object.entries(plans).map(([id, p]) => `<div class="item">
+        <div><b>${esc(p.name_ar || id)}</b> <span class="muted">${esc(id)}</span></div>
+        <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">
+          <label class="muted">السعر <input id="pl-${id}-price" type="number" value="${esc(p.price)}" style="width:80px"></label>
+          <label class="muted">رسائل/يوم <input id="pl-${id}-daily" type="number" value="${esc(p.daily_messages)}" style="width:80px"></label>
+          <label class="muted">مهام/يوم <input id="pl-${id}-jobs" type="number" value="${esc(p.jobs_per_day)}" style="width:80px"></label>
+          <label class="muted">مشاريع <input id="pl-${id}-projects" type="number" value="${esc(p.projects)}" style="width:80px"></label>
+          <label class="muted">تشغيل كود/يوم <input id="pl-${id}-sandbox" type="number" value="${esc(p.sandbox_runs_per_day)}" style="width:80px"></label>
+        </div>
+      </div>`).join('')}
+      <div class="row" style="margin-top:10px"><button onclick="savePlans()">حفظ كل الباقات</button></div></div>`;
+    return;
+  }
+  if (state.tab === 'notifications') {
+    const res = await api('/api/admin/notifications');
+    const items = res.body.notifications || [];
+    $('content').innerHTML = `<div class="card"><b>إرسال إشعار للمستخدمين</b>
+      <textarea id="ntf-text" rows="3" placeholder="نص الإشعار" style="width:100%;margin-top:8px"></textarea>
+      <div class="row" style="margin-top:8px"><button onclick="sendNotification()">إرسال</button></div></div>
+      <div class="card"><b>الإشعارات السابقة</b>
+      ${items.map((n) => `<div class="item">${esc(n.text)}<div class="muted">${esc(n.at)} · ${esc(n.audience)}</div></div>`).join('') || '<p class="muted">لا يوجد</p>'}</div>`;
+    return;
+  }
+  if (state.tab === 'audit') {
+    const res = await api('/api/admin/audit');
+    const log = res.body.log || [];
+    $('content').innerHTML = `<div class="card"><b>سجل العمليات الإدارية</b>
+      ${log.map((l) => `<div class="item"><b>${esc(l.action)}</b> <span class="muted">${esc(l.at)}</span><div class="muted">${esc(l.detail)}</div></div>`).join('') || '<p class="muted">لا يوجد</p>'}</div>`;
+    return;
+  }
   if (state.tab === 'providers') {
     const res = await api('/api/admin/providers');
     const rows = res.body.providers || [];
@@ -248,6 +309,43 @@ async function showImage(id) {
 async function decidePayment(id, decision) {
   const res = await api(`/api/admin/payments/${id}/${decision}`, { method: 'POST' });
   alert(res.ok ? (decision === 'approve' ? 'تم التفعيل' : 'تم الرفض') : 'فشل: ' + res.status);
+  render({});
+}
+
+async function setUserPlan(id, plan) {
+  const res = await api(`/api/admin/users/${encodeURIComponent(id)}/plan`, { method: 'POST', body: JSON.stringify({ plan }) });
+  alert(res.ok ? 'اتغيّرت الباقة' : 'فشل: ' + res.status);
+  render({});
+}
+
+async function toggleUser(id, disabled) {
+  const res = await api(`/api/admin/users/${encodeURIComponent(id)}/status`, { method: 'POST', body: JSON.stringify({ disabled }) });
+  alert(res.ok ? 'اتحفظ' : 'فشل: ' + res.status);
+  render({});
+}
+
+async function savePlans() {
+  const ids = ['free', 'plus', 'pro', 'business', 'enterprise'];
+  const plans = {};
+  for (const id of ids) {
+    plans[id] = {
+      price: Number(document.getElementById(`pl-${id}-price`).value),
+      daily_messages: Number(document.getElementById(`pl-${id}-daily`).value),
+      jobs_per_day: Number(document.getElementById(`pl-${id}-jobs`).value),
+      projects: Number(document.getElementById(`pl-${id}-projects`).value),
+      sandbox_runs_per_day: Number(document.getElementById(`pl-${id}-sandbox`).value),
+    };
+  }
+  const res = await api('/api/admin/plans', { method: 'POST', body: JSON.stringify({ plans }) });
+  alert(res.ok ? 'اتحفظت الباقات' : 'فشل: ' + res.status);
+  render({});
+}
+
+async function sendNotification() {
+  const text = document.getElementById('ntf-text').value.trim();
+  if (!text) { alert('اكتب النص الأول'); return; }
+  const res = await api('/api/admin/notifications', { method: 'POST', body: JSON.stringify({ text }) });
+  alert(res.ok ? 'اتبعت' : 'فشل: ' + res.status);
   render({});
 }
 

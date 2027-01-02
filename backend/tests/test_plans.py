@@ -42,3 +42,25 @@ def test_owner_can_edit_prices(tmp_path):
     assert updated["plus"]["price"] == 75
     assert updated["plus"]["daily_messages"] == 80
     assert acc.plans()["plus"]["name_ar"] == "بلس"
+
+
+def test_owner_user_ops(tmp_path):
+    acc = make(tmp_path)
+    acc.register("u1", "أحمد")
+    users = acc.list_users()
+    assert users and users[0]["disabled"] is False
+    assert acc.set_disabled("u1", True)["disabled"] is True
+    assert acc.is_disabled("u1") is True
+    acc.set_disabled("u1", False)
+    assert acc.is_disabled("u1") is False
+    stats = acc.stats()
+    assert stats["users"] == 1 and stats["paid_users"] == 0
+
+
+def test_admin_log_and_notifications(tmp_path):
+    acc = make(tmp_path)
+    acc.log_admin("plans_updated", "plus")
+    assert acc.admin_log()[0]["action"] == "plans_updated"
+    acc.add_notification("صيانة الليلة 2ص")
+    assert acc.notifications()[0]["text"].startswith("صيانة")
+    assert acc.notifications("u-other")[0]["audience"] == "all"
