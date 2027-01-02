@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 try:  # package import (uvicorn backend.main:app)
     from .admin import PANEL_HTML
+    from .webapp import WEBAPP_HTML
     from .agent import Agent
     from .config import settings
     from .accounts import Accounts
@@ -41,6 +42,7 @@ try:  # package import (uvicorn backend.main:app)
     from .tools import TOOLS, Context, execute as execute_tool
 except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from admin import PANEL_HTML  # type: ignore
+    from webapp import WEBAPP_HTML  # type: ignore
     from agent import Agent  # type: ignore
     from config import settings  # type: ignore
     from memory import Store
@@ -347,6 +349,15 @@ def auth_login(req: LoginRequest, request: Request) -> Dict[str, Any]:
     return {"user": result["user"], "token": authlib.issue_token(result["user"]["id"])}
 
 
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    user = accounts.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="unknown_user")
+    return {"user": user}
+
+
 @app.get("/api/me")
 def me(user_id: str = Query(default="")) -> Dict[str, Any]:
     user = accounts.get(user_id)
@@ -403,7 +414,12 @@ async def upload_file(req: UploadIn, request: Request) -> Dict[str, Any]:
 
 @app.get("/api/memory")
 def get_memory(user_id: str = Query(default=""), request: Request = None) -> Dict[str, Any]:
-    return accounts.memory_for(user_id)
+    token_user = ""
+    if request is not None:
+        payload = authlib.read_token(authlib.bearer(request.headers))
+        if payload:
+            token_user = str(payload.get("sub") or "")
+    return accounts.memory_for(token_user or user_id)
 
 
 @app.post("/api/memory/clear")
@@ -541,7 +557,12 @@ async def orchestrate(req: JobIn, request: Request) -> Dict[str, Any]:
 
 @app.get("/api/jobs")
 def list_jobs(user_id: str = Query(default=""), request: Request = None) -> Dict[str, Any]:
-    return {"jobs": jobs.list(user_id, 20)}
+    token_user = ""
+    if request is not None:
+        payload = authlib.read_token(authlib.bearer(request.headers))
+        if payload:
+            token_user = str(payload.get("sub") or "")
+    return {"jobs": jobs.list(token_user or user_id, 20)}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -845,6 +866,11 @@ def my_notifications(request: Request) -> Dict[str, Any]:
 def admin_settings(req: SettingsIn, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     _admin_guard(x_nexora_admin_key or key)
     return {"settings": accounts.update_settings(**req.model_dump())}
+
+
+@app.get("/app", response_class=HTMLResponse)
+def web_app() -> str:
+    return WEBAPP_HTML
 
 
 @app.get("/admin", response_class=HTMLResponse)
