@@ -215,6 +215,7 @@ const state = {
   stream: null,
   thinking: localStorage.getItem('nexora_thinking') === '1',
   attached: null,
+  toolsSel: null,
 };
 
 const ROTATIONS = [
@@ -450,11 +451,16 @@ function renderComposer() {
   holder.innerHTML = `<div class="box glass">
     <textarea id="input" rows="1" placeholder="اكتب رسالتك… (Enter يرسل، Shift+Enter سطر جديد)"
       oninput="autoGrow(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendMessage();}"></textarea>
+    <div id="tool-picker" class="hide" style="padding:8px 4px 0">
+      <div class="tag" style="margin-bottom:6px">اختار الأدوات المسموحة للوكيل في الرسالة دي (سيبها فاضية = كل الأدوات):</div>
+      <div id="tool-picker-list" class="row"></div>
+    </div>
     <div class="tools">
       <input type="file" id="file" class="hide" onchange="attachFile(this)">
       <button class="ghost icon" onclick="document.getElementById('file').click()" title="إرفاق ملف">📎</button>
       <button class="ghost icon" id="mic-btn" onclick="toggleMic()" title="تسجيل صوتي">🎤</button>
       <button class="ghost ${state.thinking ? 'on' : ''}" id="think-btn" onclick="toggleThinking()" title="وضع التفكير">🧠 تفكير</button>
+      <button class="ghost" id="tools-btn" onclick="toggleToolPicker()" title="اختار الأدوات">🛠 أدوات${state.toolsSel ? ' (' + state.toolsSel.length + ')' : ''}</button>
       <span class="tag" id="attach-hint"></span>
       <span style="flex:1"></span>
       <button id="stop-btn" class="ghost hide" onclick="stopStream()">⏹ إيقاف</button>
@@ -627,6 +633,7 @@ async function sendMessage() {
 
   await api('/api/conversations/' + state.conv.id + '/messages', { method: 'POST', body: { role: 'user', text: display } });
 
+  try { speechSynthesis.cancel(); } catch (e) {}
   const controller = new AbortController();
   state.stream = controller;
   const history = state.conv.messages.slice(-20).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text }));
@@ -634,7 +641,7 @@ async function sendMessage() {
     const res = await fetch(API + '/api/agent/stream', {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, state.token ? { 'Authorization': 'Bearer ' + state.token } : {}),
-      body: JSON.stringify({ message: text, history }),
+      body: JSON.stringify({ message: text, history, tools: state.toolsSel || null }),
       signal: controller.signal,
     });
     if (res.status === 402) {
@@ -723,6 +730,29 @@ async function renderPage(page) {
   if (page === 'tools') return renderTools();
   if (page === 'models') return renderModels();
 }
+
+async function toggleToolPicker() {
+  const panel = $('tool-picker');
+  if (!panel) return;
+  if (!panel.classList.contains('hide')) { panel.classList.add('hide'); return; }
+  const res = await api('/api/tools');
+  const tools = (res.body && res.body.tools) || [];
+  const selected = state.toolsSel || [];
+  $('tool-picker-list').innerHTML = tools.map((t) => `<label class="chip" style="cursor:pointer">
+    <input type="checkbox" ${selected.includes(t.name) ? 'checked' : ''} onchange="pickTool('${esc(t.name)}',this.checked)" style="width:auto;margin:0"> ${esc(t.name)}</label>`).join('')
+    + `<button class="ghost" style="padding:4px 10px;font-size:11px" onclick="clearToolPick()">كل الأدوات</button>`;
+  panel.classList.remove('hide');
+}
+function pickTool(name, on) {
+  const set = new Set(state.toolsSel || []);
+  if (on) set.add(name); else set.delete(name);
+  state.toolsSel = set.size ? Array.from(set) : null;
+  const btn = $('tools-btn');
+  if (btn) btn.textContent = '🛠 أدوات' + (state.toolsSel ? ' (' + state.toolsSel.length + ')' : '');
+}
+function clearToolPick() { state.toolsSel = null; toggleToolPicker(); toggleToolPicker(); }
+
+async function toggleToolPickerPlaceholder() {}
 
 async function renderAgents() {
   const res = await api('/api/agents');

@@ -203,6 +203,7 @@ class ProjectRunIn(BaseModel):
 class AgentRequest(BaseModel):
     message: str = Field(min_length=1, max_length=6000)
     history: List[Dict[str, Any]] = Field(default_factory=list, max_length=40)
+    tools: Optional[List[str]] = Field(default=None, max_length=40)
     user_id: Optional[str] = Field(default=None, max_length=80)
     attachment_text: Optional[str] = Field(default=None, max_length=12000)
 
@@ -533,7 +534,7 @@ async def agent_stream(req: AgentRequest, request: Request):
             if lines:
                 message = message + "\n\n[ذاكرة المستخدم]\n" + "\n".join(lines)[:1200]
         try:
-            result = await asyncio.wait_for(agent.run(message, req.history[-20:]), timeout=75)
+            result = await asyncio.wait_for(agent.run(message, req.history[-20:], req.tools), timeout=75)
         except Exception:
             yield "data: " + _json.dumps({"error": "agent_failed"}, ensure_ascii=False) + "\n\n"
             return

@@ -152,14 +152,14 @@ class Agent:
         return steps
 
     # ------------------------------------------------------------ gemini
-    async def _gemini(self, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+    async def _gemini(self, message: str, history: List[Dict[str, Any]], allow: Optional[List[str]] = None) -> Dict[str, Any]:
         models = await self._resolve_models()
         if not models:
             raise RuntimeError("no model available")
         last: Optional[Exception] = None
         for model in models:
             try:
-                return await self._gemini_with(model, message, history)
+                return await self._gemini_with(model, message, history, allow)
             except RuntimeError as exc:
                 text = str(exc)
                 retryable = ("HTTP 400", "HTTP 404", "HTTP 429", "HTTP 500", "HTTP 503", "ReadTimeout", "TimeoutException", "ConnectError")
@@ -170,7 +170,7 @@ class Agent:
                 raise
         raise last or RuntimeError("no model available")
 
-    async def _gemini_with(self, model: str, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+    async def _gemini_with(self, model: str, message: str, history: List[Dict[str, Any]], allow: Optional[List[str]] = None) -> Dict[str, Any]:
 
         contents: List[Dict[str, Any]] = []
         for item in history[-12:]:
@@ -195,7 +195,7 @@ class Agent:
                 payload = {
                     "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                     "contents": contents,
-                    "tools": [{"functionDeclarations": tool_registry.schema_list()}],
+                    "tools": [{"functionDeclarations": _schema_for(allow)}],
                     "generationConfig": {"temperature": 0.4, "maxOutputTokens": 3000},
                 }
                 response = await self._call(client, model, payload)
@@ -396,14 +396,14 @@ class Agent:
         }
 
     # --------------------------------------------------------------- run
-    async def run(self, message: str, history: List[Dict[str, Any]]) -> Dict[str, Any]:
+    async def run(self, message: str, history: List[Dict[str, Any]], allow: Optional[List[str]] = None) -> Dict[str, Any]:
         started = time.time()
         task = self.ctx.store.add_task(message[:120], await self.plan(message))
         self.ctx.store.log_turn("user", message)
         try:
             if self.settings.ai_enabled and await self._resolve_models():
                 try:
-                    result = await self._gemini(message, history)
+                    result = await self._gemini(message, history, allow)
                 except Exception as exc:
                     self.ctx.store.log_error("agent.gemini", f"{type(exc).__name__}: {exc}")
                     result = await self._other_provider(message, history) or await self._demo(message)
@@ -423,6 +423,16 @@ class Agent:
             tools=result.get("tools_used", []),
         )
         return result
+
+
+def _schema_for(allow: Optional[List[str]]) -> List[Dict[str, Any]]:
+    """Only the tools the user picked (empty/None means every enabled tool)."""
+    schema = tool_registry.schema_list()
+    if not allow:
+        return schema
+    wanted = {str(name) for name in allow}
+    picked = [item for item in schema if item.get("name") in wanted]
+    return picked or schema
 
 
 def _dedupe_sources(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
