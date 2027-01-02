@@ -18,6 +18,8 @@ def call(method, path, body=None, token="", admin="", raw=False):
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(BASE + path, data=data, method=method)
     request.add_header("Content-Type", "application/json")
+    request.add_header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+    request.add_header("Accept", "application/json, text/html;q=0.9,*/*;q=0.8")
     if token:
         request.add_header("Authorization", "Bearer " + token)
     if admin:
@@ -81,7 +83,7 @@ check("conversation listed", status == 200 and any(c["id"] == cid for c in listi
 status, found = call("GET", "/api/conversations/search?q=smoke", token=token)
 check("conversation search", status == 200, len(found.get("results", [])))
 
-status, body = call("POST", "/api/agent/stream", {"message": "قل تمام بس", "history": []}, token=token)
+status, body = call("POST", "/api/agent/stream", {"message": "قل تمام بس", "history": []}, token=token, raw=True)
 stream_text = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body)
 check("chat stream answers", status == 200 and "delta" in stream_text, stream_text[:40].replace("\n", " "))
 
