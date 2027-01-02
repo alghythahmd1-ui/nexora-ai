@@ -779,6 +779,7 @@ async function renderPage(page) {
   if (page === 'assets') return renderAssets();
   if (page === 'tools') return renderTools();
   if (page === 'models') return renderModels();
+  if (page === 'docs') return renderDocs();
 }
 
 async function toggleToolPicker() {
@@ -1148,6 +1149,44 @@ async function renderTools() {
         ${t.sensitive ? '<span class="chip" style="margin-top:6px">تحتاج موافقة</span>' : ''}
         ${t.enabled === false ? '<span class="chip" style="margin-top:6px">مقفولة</span>' : ''}</div>`).join('')}
     </div></div></div>`;
+}
+
+async function renderDocs() {
+  $('view').innerHTML = `<div class="page"><div class="card glass"><b>إنشاء مستند</b>
+    <p class="muted">اكتب عنوان وسطور (أو صفوف CSV لو Excel) وحمّل الملف — ملفات حقيقية تفتح في Word وExcel.</p>
+    <input id="doc-title" placeholder="عنوان المستند">
+    <textarea id="doc-text" rows="8" placeholder="سطر لكل فقرة… أو للExcel: الاسم,المبلغ" style="margin-top:9px"></textarea>
+    <div class="row" style="margin-top:9px">
+      <button onclick="makeDoc('docx')">تحميل Word</button>
+      <button class="ghost" onclick="makeDoc('xlsx')">تحميل Excel</button>
+    </div>
+    <p class="muted" id="doc-hint"></p></div></div>`;
+}
+
+async function makeDoc(kind) {
+  const title = ($('doc-title').value || '').trim();
+  const text = $('doc-text').value || '';
+  if (!title && !text.trim()) { $('doc-hint').textContent = 'اكتب عنوان أو محتوى الأول'; return; }
+  $('doc-hint').textContent = 'بيتبني…';
+  const res = await fetch(API + '/api/docs/create', {
+    method: 'POST',
+    headers: Object.assign({'Content-Type':'application/json'}, state.token ? {'Authorization':'Bearer ' + state.token} : {}),
+    body: JSON.stringify({ kind, title, text }),
+  });
+  if (!res.ok) {
+    let detail = res.status;
+    try { const body = await res.json(); detail = body.detail || detail; } catch (e) {}
+    $('doc-hint').textContent = reasonText(detail, res.status);
+    return;
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = kind === 'xlsx' ? 'nexora-sheet.xlsx' : 'nexora-document.docx';
+  a.click();
+  URL.revokeObjectURL(url);
+  $('doc-hint').textContent = 'اتحمّل — افتحه من التنزيلات.';
 }
 
 async function renderModels() {

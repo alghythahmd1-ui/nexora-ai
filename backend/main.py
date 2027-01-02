@@ -36,6 +36,7 @@ try:  # package import (uvicorn backend.main:app)
     from .projects import Projects
     from .conversations import Conversations
     from . import sandbox as sandbox_module
+    from . import docs as docs_module
     from . import orchestrator as orchestrator_module
     from . import auth as authlib
     from .memory import Store
@@ -56,6 +57,7 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from projects import Projects  # type: ignore
     from conversations import Conversations  # type: ignore
     import sandbox as sandbox_module  # type: ignore
+    import docs as docs_module  # type: ignore
     import orchestrator as orchestrator_module  # type: ignore
     import auth as authlib  # type: ignore
     from permissions import Approvals  # type: ignore
@@ -805,6 +807,44 @@ self.addEventListener('fetch', (event) => {
 });
 """
     return Response(content=js, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+class DocIn(BaseModel):
+    kind: str = Field(default="docx", max_length=8)
+    title: str = Field(default="", max_length=200)
+    text: str = Field(default="", max_length=20000)
+
+
+@app.post("/api/docs/create")
+def create_document(req: DocIn, request: Request) -> Response:
+    """Builds a real .docx or .xlsx the user can download and open."""
+    user_id = _require_user(request)
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("docs:" + ip, 20):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    if not (req.title.strip() or req.text.strip()):
+        raise HTTPException(status_code=400, detail="empty_document")
+    kind = (req.kind or "docx").lower()
+    if kind == "xlsx":
+        rows = docs_module.parse_table(req.text)
+        if req.title.strip():
+            rows = [[req.title.strip()]] + rows if not rows else rows
+        if not rows:
+            raise HTTPException(status_code=400, detail="empty_document")
+        blob = docs_module.build_xlsx(rows[:2000])
+        filename = "nexora-sheet.xlsx"
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        lines = [line for line in req.text.splitlines() if line.strip()][:800]
+        blob = docs_module.build_docx(req.title, lines)
+        filename = "nexora-document.docx"
+        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    accounts.add_asset(user_id, "file", filename, {"bytes": len(blob), "mime": media})
+    return Response(
+        content=blob,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
 
 @app.get("/api/tools")
 def list_tools() -> Dict[str, Any]:
