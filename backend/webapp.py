@@ -630,9 +630,19 @@ function toggleMic() {
 function speak(json) {
   const text = JSON.parse(json);
   const utter = new SpeechSynthesisUtterance(String(text).slice(0, 3000));
-  utter.lang = 'ar-EG';
+  const chosen = localStorage.getItem('nexora_voice') || '';
+  const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+  const match = voices.find((v) => v.name === chosen) || voices.find((v) => v.lang && v.lang.startsWith('ar'));
+  if (match) utter.voice = match;
+  utter.lang = (match && match.lang) || 'ar-EG';
+  utter.rate = Number(localStorage.getItem('nexora_rate') || 1);
   speechSynthesis.cancel();
   speechSynthesis.speak(utter);
+}
+
+function voiceOptions() {
+  if (!window.speechSynthesis) return [];
+  return speechSynthesis.getVoices().filter((v) => v.lang && (v.lang.startsWith('ar') || v.lang.startsWith('en')));
 }
 
 function stopStream() {
@@ -835,6 +845,7 @@ async function renderProjects() {
         <div class="row" style="margin-top:7px">
           <button class="ghost" onclick="openProject('${esc(p.id)}')">فتح</button>
           <button class="ghost" onclick="downloadProject('${esc(p.id)}')">ZIP</button>
+          <button class="ghost" onclick="previewProject('${esc(p.id)}')">معاينة برابط</button>
         </div></div>`).join('') || '<p class="muted">مفيش مشاريع لسه.</p>'}</div>
     </div><div id="prj-work"></div></div>`;
 }
@@ -855,6 +866,14 @@ async function downloadProject(id) {
   const a = document.createElement('a');
   a.href = url; a.download = id + '.zip'; a.click();
   URL.revokeObjectURL(url);
+}
+
+async function previewProject(id) {
+  const res = await api('/api/projects/' + id + '/share', { method: 'POST' });
+  if (!res.ok) { alert(reasonText(res.body && res.body.detail, res.status)); return; }
+  const url = API + res.body.url;
+  window.open(url, '_blank');
+  prompt('رابط المعاينة (أي حد عنده الرابط يقدر يفتحه):', url);
 }
 
 async function openProject(id) {
@@ -1038,6 +1057,13 @@ async function renderSettings() {
       <button class="ghost" onclick="renderPage('assets')">افتح</button></div>
     <div class="card glass"><b>حذف الحساب</b><p class="muted">بيمسح حسابك وبياناته نهائيًا.</p>
       <button class="ghost" onclick="deleteAccount()">حذف الحساب</button></div>
+    <div class="card glass"><b>الصوت</b>
+      <p class="muted">اختار صوت القراءة وسرعتها (بيتطبق على زر «سماع»).</p>
+      <div class="row" style="margin-top:9px">
+        <select id="voice-pick" style="flex:1">${voiceOptions().map((v) => `<option value="${esc(v.name)}" ${localStorage.getItem('nexora_voice') === v.name ? 'selected' : ''}>${esc(v.name)} — ${esc(v.lang)}</option>`).join('') || '<option value="">أصوات المتصفح الافتراضية</option>'}</select>
+        <select id="rate-pick" style="width:auto">${[0.8, 1, 1.2, 1.5].map((r) => `<option value="${r}" ${String(localStorage.getItem('nexora_rate') || 1) === String(r) ? 'selected' : ''}>${r}x</option>`).join('')}</select>
+        <button onclick="saveVoice()">حفظ</button>
+      </div></div>
     <div class="card glass"><b>الدعم والبلاغات</b>
       <p class="muted">اكتب مشكلتك وأدمن NEXORA يرد عليك هنا.</p>
       <textarea id="ticket-text" rows="2" placeholder="اكتب مشكلتك…"></textarea>
@@ -1060,6 +1086,12 @@ async function deleteMemory(index) {
   if (!res.ok) { alert(reasonText(res.body && res.body.detail, res.status)); return; }
   renderSettings();
 }
+function saveVoice() {
+  localStorage.setItem('nexora_voice', $('voice-pick').value || '');
+  localStorage.setItem('nexora_rate', $('rate-pick').value || '1');
+  alert('اتحفظ — هيتطبق على زر سماع');
+}
+
 async function sendTicket() {
   const text = ($('ticket-text').value || '').trim();
   if (text.length < 3) return;

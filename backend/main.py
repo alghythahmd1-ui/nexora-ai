@@ -928,6 +928,54 @@ def download_project(project_id: str, request: Request):
     )
 
 
+@app.post("/api/projects/{project_id}/share")
+def share_project(project_id: str, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    key = projects.share_key(user_id, project_id)
+    if not key:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"key": key, "url": f"/p/{key}/"}
+
+
+PREVIEW_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+@app.get("/p/{key}")
+@app.get("/p/{key}/{path:path}")
+def preview_project(key: str, path: str = ""):
+    """Public static preview of a shared project (only if the owner shared it)."""
+    project = projects.by_key(key)
+    if not project:
+        raise HTTPException(status_code=404, detail="not_found")
+    wanted = (path or "").strip("/")
+    files = {f["path"] for f in project.get("files") or []}
+    if not wanted or wanted not in files:
+        index = next((name for name in ("index.html", "public/index.html", "README.md") if name in files), "")
+        if not index:
+            raise HTTPException(status_code=404, detail="no_index")
+        wanted = index
+    content = projects.read_file(project["user_id"], project["id"], wanted)
+    if content is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    import mimetypes
+
+    mime = PREVIEW_TYPES.get(Path(wanted).suffix.lower()) or (mimetypes.guess_type(wanted)[0] or "text/plain")
+    return Response(content=content, media_type=mime)
+
+
 @app.post("/api/projects/{project_id}/run")
 async def run_project_file(project_id: str, req: ProjectRunIn, request: Request) -> Dict[str, Any]:
     user_id = _require_user(request)

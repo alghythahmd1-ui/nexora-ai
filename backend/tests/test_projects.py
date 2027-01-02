@@ -48,3 +48,15 @@ def test_delete_project(store):
     project = store.create("u1", "temp", "api")
     assert store.delete("u1", project["id"]) is True
     assert store.list("u1") == []
+
+
+def test_share_key_and_preview_lookup(store):
+    project = store.create("u1", "site", "site")
+    key = store.share_key("u1", project["id"])
+    assert key and len(key) >= 16
+    assert store.share_key("u1", project["id"]) == key  # stable
+    found = store.by_key(key)
+    assert found and found["id"] == project["id"]
+    assert store.by_key("nope") is None
+    assert store.share_key("u2", project["id"]) is None
+    assert store.list("u1")[0]["preview"] is True

@@ -171,6 +171,7 @@ class Projects:
             "kind": project.get("kind", "api"),
             "description": project.get("description", ""),
             "files_count": len(project.get("files") or []),
+            "preview": bool(project.get("share_key")),
             "created_at": project.get("created_at", ""),
             "updated_at": project.get("updated_at", ""),
         }
@@ -213,6 +214,26 @@ class Projects:
             return True
 
     # ------------------------------------------------------------- files
+    def share_key(self, user_id: str, project_id: str) -> Optional[str]:
+        """Creates (or returns) the public preview key for a project."""
+        with self._lock:
+            project = self._find(user_id, project_id)
+            if not project:
+                return None
+            if not project.get("share_key"):
+                project["share_key"] = uuid.uuid4().hex[:24]
+                project["shared_at"] = _now()
+                self._flush()
+            return project["share_key"]
+
+    def by_key(self, key: str) -> Optional[Dict[str, Any]]:
+        clean = (key or "").strip()
+        if not clean:
+            return None
+        with self._lock:
+            project = next((p for p in self._data["projects"] if p.get("share_key") == clean), None)
+            return dict(project) if project else None
+
     def write_file(self, user_id: str, project_id: str, path: str, content: str) -> Dict[str, Any]:
         clean = safe_path(path)
         blob = (content or "").encode("utf-8")
