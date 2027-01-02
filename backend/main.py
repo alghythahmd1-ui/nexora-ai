@@ -523,6 +523,8 @@ async def agent_stream(req: AgentRequest, request: Request):
         token_user = str(payload.get("sub") or "")
     effective_user = token_user
     if effective_user:
+        if _key_limited("chat:" + effective_user, 20):
+            raise HTTPException(status_code=429, detail="rate_limited")
         gate = accounts.check_and_count(effective_user)
         if not gate["allowed"]:
             raise HTTPException(status_code=402, detail="daily_limit")
@@ -538,8 +540,13 @@ async def agent_stream(req: AgentRequest, request: Request):
                 message = message + "\n\n[ذاكرة المستخدم]\n" + "\n".join(lines)[:1200]
         try:
             result = await asyncio.wait_for(agent.run(message, req.history[-20:], req.tools, req.provider), timeout=75)
+        except asyncio.TimeoutError:
+            yield "data: " + _json.dumps({"delta": "المهمة طالت عن 75 ثانية. جرّب تقسّمها لخطوات أصغر، أو استخدم «مهمة في الخلفية» من صفحة المهام."}, ensure_ascii=False) + "\n\n"
+            yield "data: " + _json.dumps({"done": True, "sources": [], "steps": []}, ensure_ascii=False) + "\n\n"
+            return
         except Exception:
-            yield "data: " + _json.dumps({"error": "agent_failed"}, ensure_ascii=False) + "\n\n"
+            yield "data: " + _json.dumps({"delta": "حصل خطأ غير متوقع وأنا بنفّذ. جرّب تاني، ولو اتكرر ابعت بلاغ من الإعدادات."}, ensure_ascii=False) + "\n\n"
+            yield "data: " + _json.dumps({"done": True, "sources": [], "steps": []}, ensure_ascii=False) + "\n\n"
             return
         try:
             accounts.record_usage(
