@@ -32,6 +32,9 @@ SYSTEM_PROMPT = (
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 
+# read-only tools that are safe to retry once after a transient failure
+RETRY_SAFE = {"web_search", "fetch_page", "translate", "read_document", "csv_stats", "current_time", "list_workspace", "read_workspace_file", "calculator"}
+
 
 class Agent:
     def __init__(self, ctx: Context, approvals: Approvals, settings):
@@ -232,7 +235,18 @@ class Agent:
                         }
                     else:
                         try:
-                            output = (await tool_registry.execute(name, args, self.ctx))["result"]
+                            try:
+                                output = (await tool_registry.execute(name, args, self.ctx))["result"]
+                            except Exception as first_error:
+                                # retry once, but only for read-only tools (no side effects)
+                                if name not in RETRY_SAFE:
+                                    raise
+                                await asyncio.sleep(0.6)
+                                try:
+                                    output = (await tool_registry.execute(name, args, self.ctx))["result"]
+                                    steps.append(f"نجحت الأداة {name} بعد إعادة المحاولة")
+                                except Exception:
+                                    raise first_error
                             steps.append(f"نفّذت الأداة: {name}")
                         except ToolError as exc:
                             output = {"error": str(exc)}

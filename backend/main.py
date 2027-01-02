@@ -636,6 +636,10 @@ async def orchestrate(req: JobIn, request: Request) -> Dict[str, Any]:
     payload = authlib.read_token(raw_token) if raw_token else None
     if not payload:
         raise HTTPException(status_code=401, detail="token_required")
+    user_id = str(payload.get("sub") or "")
+    gate = accounts.check_and_count(user_id)
+    if not gate.get("allowed"):
+        raise HTTPException(status_code=402, detail=gate.get("reason") or "daily_limit")
     outcome = await orchestrator.run(req.message)
     return outcome
 
