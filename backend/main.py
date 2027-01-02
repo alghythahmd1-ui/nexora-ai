@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import logging
 import os
 import tempfile
@@ -88,6 +89,7 @@ ctx = Context(workspace, store, settings)
 approvals = Approvals(store)
 agent = Agent(ctx, approvals, settings)
 orchestrator = Orchestrator(agent)
+STARTED_AT = time.time()
 agent.provider_keys = accounts.provider_keys  # multi-provider fallback
 for _tool in accounts.disabled_tools():
     tools_module.set_enabled(_tool, False)
@@ -830,6 +832,44 @@ async def admin_user_status(user_id: str, request: Request, x_nexora_admin_key: 
         raise HTTPException(status_code=404, detail="not_found")
     accounts.log_admin("user_status", f"{user_id} disabled={user['disabled']}")
     return {"user": user}
+
+
+@app.get("/api/admin/health")
+def admin_health(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    errors = store.errors(20)
+    return {
+        "ok": True,
+        "version": settings.version,
+        "mode": settings.mode,
+        "model": settings.ai_model or ("auto" if settings.ai_enabled else "not-configured"),
+        "uptime_s": int(time.time() - STARTED_AT),
+        "counters": {**store.stats(), **accounts.stats()},
+        "recent_errors": errors,
+        "error_total": len(errors),
+        "tools_enabled": sum(1 for tool in TOOLS.values() if tools_module.is_enabled(tool.name)),
+        "providers": [p.get("id") for p in provider_registry.status(accounts.provider_keys())],
+        "jobs": {"recent": len(jobs.list("", 50))},
+        "projects": len(projects.list("")),
+    }
+
+
+@app.get("/api/admin/backup")
+def admin_backup(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)):
+    _admin_guard(x_nexora_admin_key or key)
+    payload = {
+        "accounts": accounts.export_state(),
+        "jobs": jobs.list("", 200),
+        "plans": accounts.plans(),
+        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    accounts.log_admin("backup", "state exported")
+    blob = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    return Response(
+        content=blob,
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="nexora-backup.json"'},
+    )
 
 
 @app.get("/api/admin/audit")

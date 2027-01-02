@@ -607,6 +607,20 @@ class Accounts:
             self._flush()
             return {k: ("set" if v else "empty") for k, v in providers.items()}
 
+    def export_state(self) -> Dict[str, Any]:
+        """Owner backup: users, payments, plans, notifications (no secrets)."""
+        with self._lock:
+            users = {k: {kk: vv for kk, vv in v.items() if kk not in ("password_hash", "salt")}
+                     for k, v in self._data["users"].items()}
+            return {
+                "exported_at": _now(),
+                "users": users,
+                "payments": list(self._data["payments"]),
+                "settings": dict(self._data["settings"]),
+                "notifications": list(self._data["notifications"]),
+                "admin_log": list(self._data["admin_log"]),
+            }
+
     def stats(self) -> Dict[str, Any]:
         with self._lock:
             users = list(self._data["users"].values())
