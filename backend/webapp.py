@@ -230,6 +230,17 @@ const ROTATIONS = [
   'حلّل ملف Excel أو PDF وطلّع الأرقام',
 ];
 
+// dev-only: lets a local headless browser open a signed-in session for visual checks
+(function devToken() {
+  const match = (location.hash || '').match(/[#&]t=([^&]+)/);
+  if (!match) return;
+  if (!/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) return;
+  const devToken = decodeURIComponent(match[1]);
+  localStorage.setItem('nexora_token', devToken);
+  state.token = devToken;
+  history.replaceState(null, '', location.pathname);
+})();
+
 function esc(t) {
   return String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -543,7 +554,7 @@ function mdRender(text) {
       <pre><code id="code-${index}">${esc(block.code)}</code></pre></div>`;
   });
   window.__codes = blocks;
-  return src.replace(/\n{2,}/g, '<br><br>');
+  return src.replace(/\n{2,}/g, '<br>').replace(/(<\/div>)<br>/g, '$1');
 }
 function copyCode(index) {
   const block = (window.__codes || [])[index];
