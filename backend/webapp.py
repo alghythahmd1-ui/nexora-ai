@@ -200,7 +200,7 @@ async function viewHome() {
     <p class="muted">NEXORA AI — وكيل ذكي بأدوات حقيقية ووكلاء متخصصين ومشاريع وساندبوكس.</p>
     <div class="grid" style="margin-top:10px">
       <div class="stat"><b>${esc(state.user.plan_name || state.user.plan)}</b><span>باقتك</span></div>
-      <div class="stat"><b>${esc(state.user.used_today)}${state.user.daily_limit ? ' / ' + esc(state.user.daily_limit) : ''}</b><span>رسائل اليوم</span></div>
+      <div class="stat"><b>${esc(state.user.used_today)}${state.user.daily_limit ? ' من ' + esc(state.user.daily_limit) : ''}</b><span>رسائل اليوم</span></div>
       <div class="stat"><b>${esc((state.user.limits || {}).projects ?? '—')}</b><span>حد المشاريع</span></div>
       <div class="stat"><b>${esc((state.user.limits || {}).agents ?? '—')}</b><span>وكلاء متاحين</span></div>
     </div></div>
