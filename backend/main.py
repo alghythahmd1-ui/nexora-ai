@@ -686,6 +686,23 @@ def search_conversations(request: Request, q: str = Query(default="")) -> Dict[s
     return {"results": conversations.search(_require_user(request), q)}
 
 
+@app.post("/api/conversations/{conversation_id}/summary")
+async def summarize_conversation(conversation_id: str, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    item = conversations.get(user_id, conversation_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="not_found")
+    messages = item.get("messages") or []
+    if len(messages) < 6:
+        return {"summary": "", "skipped": "too_short"}
+    transcript = "\n".join(f"{m['role']}: {m['text'][:600]}" for m in messages[-40:])
+    summary = await agent.summarize(transcript)
+    if not summary:
+        return {"summary": "", "skipped": "no_model"}
+    conversations.set_summary(user_id, conversation_id, summary)
+    return {"summary": summary}
+
+
 @app.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str, request: Request) -> Dict[str, Any]:
     item = conversations.get(_require_user(request), conversation_id)

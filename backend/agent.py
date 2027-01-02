@@ -320,6 +320,30 @@ class Agent:
             "model": model,
         }
 
+    async def summarize(self, transcript: str) -> str:
+        """Short Arabic summary of a long conversation, used to keep context small."""
+        models = await self._resolve_models()
+        if not models:
+            return ""
+        prompt = (
+            "لخّص المحادثة التالية في 5 نقاط قصيرة بالعربي: المطلوب، القرارات، الحقائق المهمة، "
+            "اللي لسه مفتوح. متضفش حاجة مش موجودة.\n\n" + transcript[:8000]
+        )
+        async with httpx.AsyncClient(timeout=45) as client:
+            for model in models[:2]:
+                response = await self._call(
+                    client,
+                    model,
+                    {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                     "generationConfig": {"temperature": 0.2, "maxOutputTokens": 700}},
+                )
+                if response.status_code == 200:
+                    parts = (((response.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                    text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                    if text:
+                        return text[:2000]
+        return ""
+
     # --------------------------------------------------- other providers
     async def _other_provider(self, message: str, history: List[Dict[str, Any]], only: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Fallback: ask the next configured provider when Gemini is unavailable."""

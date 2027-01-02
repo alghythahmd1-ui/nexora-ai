@@ -687,6 +687,7 @@ async function sendMessage() {
   const controller = new AbortController();
   state.stream = controller;
   const history = state.conv.messages.slice(-20).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text }));
+  if (state.conv.summary) history.unshift({ role: 'assistant', content: '[ملخص المحادثة السابقة] ' + state.conv.summary });
   try {
     const res = await fetch(API + '/api/agent/stream', {
       method: 'POST',
@@ -734,6 +735,11 @@ async function sendMessage() {
   await loadConversations();
   const fresh = await api('/api/conversations/' + state.conv.id);
   if (fresh.ok) state.conv = fresh.body.conversation;
+  if (state.conv && (state.conv.messages || []).length >= 30 && !state.conv.summary) {
+    api('/api/conversations/' + state.conv.id + '/summary', { method: 'POST' }).then((res) => {
+      if (res.ok && res.body.summary) state.conv.summary = res.body.summary;
+    });
+  }
   renderChat();
 }
 

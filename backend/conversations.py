@@ -100,6 +100,7 @@ class Conversations:
             "archived": bool(item.get("archived")),
             "messages_count": len(messages),
             "preview": last,
+            "summary": item.get("summary", ""),
             "created_at": item.get("created_at", ""),
             "updated_at": item.get("updated_at", ""),
         }
@@ -195,6 +196,19 @@ class Conversations:
                 item["title"] = message["text"][:60] or "محادثة جديدة"
             self._flush()
             return message
+
+    def set_summary(self, user_id: str, conversation_id: str, summary: str) -> bool:
+        with self._lock:
+            item = next(
+                (c for c in self._data["conversations"] if c["id"] == conversation_id and c["user_id"] == user_id),
+                None,
+            )
+            if item is None:
+                return False
+            item["summary"] = str(summary)[:2000]
+            item["summary_at"] = _now()
+            self._flush()
+            return True
 
     def search(self, user_id: str, query: str, limit: int = 20) -> List[Dict[str, Any]]:
         needle = (query or "").strip().lower()
