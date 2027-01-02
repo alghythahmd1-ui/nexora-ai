@@ -188,18 +188,18 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
     <input id="conv-search" placeholder="ابحث في المحادثات…" oninput="filterConvs(this.value)">
     <div class="conv-list" id="conv-list"></div>
     <div class="row" style="justify-content:space-between">
-      <button class="ghost icon" onclick="go('settings')">⚙️</button>
-      <button class="ghost icon" onclick="go('plans')">💎</button>
-      <button class="ghost icon" onclick="go('jobs')">🗂</button>
-      <button class="ghost icon" onclick="logout()">↩</button>
+      <button class="ghost" onclick="go('settings')">إعدادات</button>
+      <button class="ghost" onclick="go('plans')">الباقات</button>
+      <button class="ghost" onclick="go('jobs')">المهام</button>
+      <button class="ghost" onclick="logout()">خروج</button>
     </div>
   </aside>
   <main class="main">
     <div class="topbar">
-      <button class="ghost icon" id="menu-btn" onclick="toggleSide()">☰</button>
+      <button class="ghost" id="menu-btn" onclick="toggleSide()">قائمة</button>
       <div class="title" id="top-title">محادثة جديدة</div>
-      <button class="ghost icon" onclick="toggleArchive()" title="المحادثات المؤرشفة">🗄</button>
-      <button class="ghost icon" onclick="exportChat()" title="تنزيل المحادثة">⬇</button>
+      <button class="ghost" onclick="toggleArchive()" title="المحادثات المؤرشفة">أرشيف</button>
+      <button class="ghost" onclick="exportChat()" title="تنزيل المحادثة">تنزيل</button>
       <span class="chip" id="plan-chip"></span>
     </div>
     <div class="scroll" id="view"></div>
@@ -491,10 +491,10 @@ function renderComposer() {
     </div>
     <div class="tools">
       <input type="file" id="file" class="hide" onchange="attachFile(this)">
-      <button class="ghost icon" onclick="document.getElementById('file').click()" title="إرفاق ملف">📎</button>
-      <button class="ghost icon" id="mic-btn" onclick="toggleMic()" title="تسجيل صوتي">🎤</button>
-      <button class="ghost ${state.thinking ? 'on' : ''}" id="think-btn" onclick="toggleThinking()" title="وضع التفكير">🧠 تفكير</button>
-      <button class="ghost" id="tools-btn" onclick="toggleToolPicker()" title="اختار الأدوات">🛠 أدوات${state.toolsSel ? ' (' + state.toolsSel.length + ')' : ''}</button>
+      <button class="ghost" onclick="document.getElementById('file').click()" title="إرفاق ملف">ملف</button>
+      <button class="ghost" id="mic-btn" onclick="toggleMic()" title="تسجيل صوتي">صوت</button>
+      <button class="ghost ${state.thinking ? 'on' : ''}" id="think-btn" onclick="toggleThinking()" title="وضع التفكير">تفكير</button>
+      <button class="ghost" id="tools-btn" onclick="toggleToolPicker()" title="اختار الأدوات">أدوات${state.toolsSel ? ' (' + state.toolsSel.length + ')' : ''}</button>
       <select id="model-pick" style="width:auto;padding:7px 9px;font-size:12px" onchange="state.provider=this.value||null" title="اختيار النموذج">
         <option value="">موديل تلقائي</option>
         <option value="gemini">Gemini</option>
@@ -503,7 +503,7 @@ function renderComposer() {
       </select>
       <span class="tag" id="attach-hint"></span>
       <span style="flex:1"></span>
-      <button id="stop-btn" class="ghost hide" onclick="stopStream()">⏹ إيقاف</button>
+      <button id="stop-btn" class="ghost hide" onclick="stopStream()">إيقاف</button>
       <button id="send-btn" onclick="sendMessage()">إرسال</button>
     </div></div>`;
   const main = document.querySelector('.main');
@@ -525,7 +525,7 @@ function renderMsg(m) {
     ${srcs ? `<div class="srcs">${srcs}</div>` : ''}
     <div class="acts">
       <button onclick="copyText(${JSON.stringify(JSON.stringify(m.text || ''))})">نسخ</button>
-      ${isUser ? `<button onclick="editMessage(${JSON.stringify(JSON.stringify(m.text || ''))})">تعديل</button>` : `<button onclick="regenerate()">إعادة توليد</button><button onclick="speak(${JSON.stringify(JSON.stringify(m.text || ''))})">🔊</button>`}
+      ${isUser ? `<button onclick="editMessage(${JSON.stringify(JSON.stringify(m.text || ''))})">تعديل</button>` : `<button onclick="regenerate()">إعادة توليد</button><button onclick="speak(${JSON.stringify(JSON.stringify(m.text || ''))})">سماع</button>`}
     </div></div>`;
 }
 
@@ -605,14 +605,14 @@ async function attachFile(input) {
   const res = await api('/api/files/upload', { method: 'POST', body: { name: file.name, mime: file.type || 'application/octet-stream', data: base64 } });
   if (!res.ok) { $('attach-hint').textContent = reasonText(res.body && res.body.detail, res.status); return; }
   state.attached = { name: file.name, text: res.body.text || '', chars: res.body.chars || 0 };
-  $('attach-hint').textContent = '📎 ' + file.name + ' (' + (res.body.chars || 0) + ' حرف)';
+  $('attach-hint').textContent = 'ملف: ' + file.name + ' (' + (res.body.chars || 0) + ' حرف)';
 }
 
 let recognition = null;
 function toggleMic() {
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!Rec) { $('attach-hint').textContent = 'المتصفح مش بيدعم تحويل الصوت لنص'; return; }
-  if (recognition) { recognition.stop(); recognition = null; $('mic-btn').textContent = '🎤'; return; }
+  if (recognition) { recognition.stop(); recognition = null; $('mic-btn').textContent = 'صوت'; return; }
   recognition = new Rec();
   recognition.lang = 'ar-EG';
   recognition.interimResults = true;
@@ -622,9 +622,9 @@ function toggleMic() {
     $('input').value = text;
     autoGrow($('input'));
   };
-  recognition.onend = () => { recognition = null; const b = $('mic-btn'); if (b) b.textContent = '🎤'; };
+  recognition.onend = () => { recognition = null; const b = $('mic-btn'); if (b) { b.textContent = 'صوت'; b.classList.remove('rec'); } };
   recognition.start();
-  $('mic-btn').textContent = '⏹';
+  $('mic-btn').textContent = 'إيقاف';
   $('mic-btn').classList.add('rec');
 }
 function speak(json) {
@@ -788,7 +788,7 @@ function pickTool(name, on) {
   if (on) set.add(name); else set.delete(name);
   state.toolsSel = set.size ? Array.from(set) : null;
   const btn = $('tools-btn');
-  if (btn) btn.textContent = '🛠 أدوات' + (state.toolsSel ? ' (' + state.toolsSel.length + ')' : '');
+  if (btn) btn.textContent = 'أدوات' + (state.toolsSel ? ' (' + state.toolsSel.length + ')' : '');
 }
 function clearToolPick() { state.toolsSel = null; toggleToolPicker(); toggleToolPicker(); }
 
