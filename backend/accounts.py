@@ -159,6 +159,7 @@ class Accounts:
             "admin_log": [],
             "notifications": [],
             "coupons": [],
+            "tickets": [],
         }
 
     def _load(self) -> Dict[str, Any]:
@@ -179,6 +180,7 @@ class Accounts:
         base.setdefault("admin_log", [])
         base.setdefault("notifications", [])
         base.setdefault("coupons", [])
+        base.setdefault("tickets", [])
         return base
 
     def _flush(self) -> None:
@@ -651,6 +653,40 @@ class Accounts:
                 return {"files": [], "images": []}
             bucket = user.get("assets") or {}
             return {"files": list(bucket.get("files") or []), "images": list(bucket.get("images") or [])}
+
+    def open_ticket(self, user_id: str, text: str) -> Dict[str, Any]:
+        with self._lock:
+            item = {
+                "id": "tkt-" + uuid.uuid4().hex[:8],
+                "user_id": user_id,
+                "text": str(text)[:1000],
+                "status": "open",
+                "reply": "",
+                "at": _now(),
+                "replied_at": "",
+            }
+            self._data["tickets"].insert(0, item)
+            del self._data["tickets"][300:]
+            self._flush()
+            return dict(item)
+
+    def tickets(self, user_id: str = "", limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock:
+            items = self._data["tickets"]
+            if user_id:
+                items = [t for t in items if t["user_id"] == user_id]
+            return [dict(t) for t in items[:limit]]
+
+    def reply_ticket(self, ticket_id: str, reply: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            item = next((t for t in self._data["tickets"] if t["id"] == ticket_id), None)
+            if item is None:
+                return None
+            item["reply"] = str(reply)[:1000]
+            item["status"] = "answered"
+            item["replied_at"] = _now()
+            self._flush()
+            return dict(item)
 
     def create_coupon(self, code: str, days: int = 30, tier: str = "pro", max_uses: int = 1) -> Dict[str, Any]:
         clean = (code or "").strip().upper()[:24]

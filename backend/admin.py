@@ -63,6 +63,7 @@ PANEL_HTML = """<!doctype html>
       <button data-tab="notifications">الإشعارات</button>
       <button data-tab="revenue">الإيرادات</button>
       <button data-tab="coupons">الكوبونات</button>
+      <button data-tab="support">الدعم</button>
       <button data-tab="audit">سجل الإدارة</button>
       <button data-tab="providers">المزوّدين</button>
       <button data-tab="logout" class="ghost">خروج</button>
@@ -278,6 +279,17 @@ async function render(overview) {
       </div>`;
     return;
   }
+  if (state.tab === 'support') {
+    const res = await api('/api/admin/support');
+    const items = res.body.tickets || [];
+    $('content').innerHTML = `<div class="card"><b>بلاغات المستخدمين (${items.length})</b>
+      ${items.map((t) => `<div class="item">
+        <div><b>${esc(t.user_id)}</b> <span class="muted">${esc(t.at)} · ${esc(t.status)}</span></div>
+        <div>${esc(t.text)}</div>
+        ${t.reply ? `<div class="muted">الرد: ${esc(t.reply)}</div>` : `<div class="row" style="margin-top:6px"><button class="ghost" onclick="replyTicket('${esc(t.id)}')">رد</button></div>`}
+      </div>`).join('') || '<p class="muted">لا يوجد بلاغات</p>'}</div>`;
+    return;
+  }
   if (state.tab === 'audit') {
     const res = await api('/api/admin/audit');
     const log = res.body.log || [];
@@ -346,6 +358,14 @@ async function showImage(id) {
 async function decidePayment(id, decision) {
   const res = await api(`/api/admin/payments/${id}/${decision}`, { method: 'POST' });
   alert(res.ok ? (decision === 'approve' ? 'تم التفعيل' : 'تم الرفض') : 'فشل: ' + res.status);
+  render({});
+}
+
+async function replyTicket(id) {
+  const reply = prompt('الرد على المستخدم:');
+  if (!reply) return;
+  const res = await api('/api/admin/support/' + encodeURIComponent(id), { method: 'POST', body: { reply } });
+  alert(res.ok ? 'اتبعت' : 'فشل: ' + res.status);
   render({});
 }
 

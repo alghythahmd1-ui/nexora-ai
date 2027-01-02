@@ -1082,6 +1082,41 @@ def redeem_coupon(req: RedeemIn, request: Request) -> Dict[str, Any]:
     return result
 
 
+class TicketIn(BaseModel):
+    text: str = Field(min_length=3, max_length=1000)
+
+
+class TicketReplyIn(BaseModel):
+    reply: str = Field(min_length=1, max_length=1000)
+
+
+@app.post("/api/support")
+def open_ticket(req: TicketIn, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    return {"ticket": accounts.open_ticket(user_id, req.text)}
+
+
+@app.get("/api/support")
+def my_tickets(request: Request) -> Dict[str, Any]:
+    return {"tickets": accounts.tickets(_require_user(request), 20)}
+
+
+@app.get("/api/admin/support")
+def admin_tickets(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"tickets": accounts.tickets("", 100)}
+
+
+@app.post("/api/admin/support/{ticket_id}")
+def admin_reply_ticket(ticket_id: str, req: TicketReplyIn, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    item = accounts.reply_ticket(ticket_id, req.reply)
+    if not item:
+        raise HTTPException(status_code=404, detail="not_found")
+    accounts.log_admin("ticket_reply", ticket_id)
+    return {"ticket": item}
+
+
 @app.get("/api/admin/coupons")
 def admin_coupons(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     _admin_guard(x_nexora_admin_key or key)

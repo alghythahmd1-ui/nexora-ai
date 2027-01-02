@@ -991,8 +991,14 @@ async function renderSettings() {
       <button class="ghost" onclick="renderPage('assets')">افتح</button></div>
     <div class="card glass"><b>حذف الحساب</b><p class="muted">بيمسح حسابك وبياناته نهائيًا.</p>
       <button class="ghost" onclick="deleteAccount()">حذف الحساب</button></div>
+    <div class="card glass"><b>الدعم والبلاغات</b>
+      <p class="muted">اكتب مشكلتك وأدمن NEXORA يرد عليك هنا.</p>
+      <textarea id="ticket-text" rows="2" placeholder="اكتب مشكلتك…"></textarea>
+      <div class="row" style="margin-top:8px"><button onclick="sendTicket()">إرسال</button></div>
+      <div id="ticket-list" style="margin-top:10px">…</div></div>
     <div class="card glass"><b>تثبيت التطبيق</b><p class="muted">من المتصفح: قائمة ← «إضافة إلى الشاشة الرئيسية».</p>
       <p class="tag">${esc(API)}</p></div></div>`;
+  loadTickets();
 }
 
 async function addMemory() {
@@ -1007,6 +1013,25 @@ async function deleteMemory(index) {
   if (!res.ok) { alert(reasonText(res.body && res.body.detail, res.status)); return; }
   renderSettings();
 }
+async function sendTicket() {
+  const text = ($('ticket-text').value || '').trim();
+  if (text.length < 3) return;
+  const res = await api('/api/support', { method: 'POST', body: { text } });
+  if (!res.ok) { alert(reasonText(res.body && res.body.detail, res.status)); return; }
+  $('ticket-text').value = '';
+  loadTickets();
+}
+async function loadTickets() {
+  const res = await api('/api/support');
+  const items = (res.body && res.body.tickets) || [];
+  const box = $('ticket-list');
+  if (!box) return;
+  box.innerHTML = items.map((t) => `<div class="stat" style="margin-bottom:8px">
+    <b style="font-size:13px">${esc(t.text)}</b>
+    <span>${t.status === 'answered' ? '✅ ' + esc(t.reply) : '⏳ مستني رد'}</span>
+    <div class="tag">${esc(t.at)}</div></div>`).join('') || '<p class="muted">مفيش بلاغات.</p>';
+}
+
 async function clearMemory() {
   if (!confirm('متأكد من مسح الذاكرة؟')) return;
   const res = await api('/api/memory/clear', { method: 'POST', body: { user_id: state.user.id } });
