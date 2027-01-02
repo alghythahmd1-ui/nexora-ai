@@ -359,6 +359,21 @@ class Accounts:
                 user["memory"] = {"items": [], "summary": ""}
                 self._flush()
 
+    def disabled_tools(self) -> List[str]:
+        with self._lock:
+            return list(self._data["settings"].get("disabled_tools") or [])
+
+    def set_tool_enabled(self, name: str, enabled: bool) -> List[str]:
+        with self._lock:
+            disabled = set(self._data["settings"].get("disabled_tools") or [])
+            if enabled:
+                disabled.discard(name)
+            else:
+                disabled.add(name)
+            self._data["settings"]["disabled_tools"] = sorted(disabled)
+            self._flush()
+            return sorted(disabled)
+
     def provider_keys(self) -> Dict[str, str]:
         with self._lock:
             return dict(self._data["settings"].get("providers") or {})

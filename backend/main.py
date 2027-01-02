@@ -32,6 +32,7 @@ try:  # package import (uvicorn backend.main:app)
     from .memory import Store
     from .permissions import Approvals
     from . import providers as provider_registry
+    from . import tools as tools_module
     from .tools import TOOLS, Context, execute as execute_tool
 except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from admin import PANEL_HTML  # type: ignore
@@ -43,6 +44,7 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     import auth as authlib  # type: ignore
     from permissions import Approvals  # type: ignore
     import providers as provider_registry  # type: ignore
+    import tools as tools_module  # type: ignore
     from tools import TOOLS, Context, execute as execute_tool  # type: ignore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -72,6 +74,8 @@ ctx = Context(workspace, store, settings)
 approvals = Approvals(store)
 agent = Agent(ctx, approvals, settings)
 agent.provider_keys = accounts.provider_keys  # multi-provider fallback
+for _tool in accounts.disabled_tools():
+    tools_module.set_enabled(_tool, False)
 
 app = FastAPI(title=f"{settings.app_name} API", version=settings.version)
 app.add_middleware(
@@ -448,6 +452,25 @@ def payment_request(req: PaymentRequestIn, request: Request) -> Dict[str, Any]:
         return {"payment": accounts.request_payment(req.user_id, req.method, req.note, req.amount, req.image)}
     except ValueError:
         raise HTTPException(status_code=404, detail="unknown_user")
+
+
+@app.get("/api/admin/tools")
+def admin_tools(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"tools": tools_module.catalog()}
+
+
+@app.post("/api/admin/tools")
+def admin_tool_switch(req: Dict[str, Any], x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    name = str(req.get("name") or "").strip()
+    enabled = bool(req.get("enabled"))
+    if not name:
+        raise HTTPException(status_code=422, detail="name_required")
+    if not tools_module.set_enabled(name, enabled):
+        raise HTTPException(status_code=404, detail="unknown_tool")
+    accounts.set_tool_enabled(name, enabled)
+    return {"tools": tools_module.catalog()}
 
 
 @app.get("/api/admin/providers")

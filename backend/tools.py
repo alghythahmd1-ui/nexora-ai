@@ -286,13 +286,46 @@ PUBLIC_TOOLS = [
 ]
 
 
+DISABLED: set = set()
+
+
+def set_enabled(name: str, enabled: bool) -> bool:
+    """Owner switch: a disabled tool disappears from the model and cannot run."""
+    if name not in TOOLS:
+        return False
+    if enabled:
+        DISABLED.discard(name)
+    else:
+        DISABLED.add(name)
+    return True
+
+
+def is_enabled(name: str) -> bool:
+    return name in TOOLS and name not in DISABLED
+
+
+def catalog() -> List[Dict[str, Any]]:
+    """What the admin panel shows for every tool."""
+    return [
+        {
+            "name": tool.name,
+            "description": tool.description,
+            "sensitive": bool(tool.sensitive),
+            "enabled": name not in DISABLED,
+        }
+        for name, tool in TOOLS.items()
+    ]
+
+
 def schema_list() -> List[Dict[str, Any]]:
-    return [tool.schema() for tool in TOOLS.values()]
+    return [tool.schema() for name, tool in TOOLS.items() if name not in DISABLED]
 
 
 async def execute(name: str, arguments: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
     tool = TOOLS.get(name)
     if not tool:
         raise ToolError(f"unknown tool: {name}")
+    if name in DISABLED:
+        raise ToolError(f"tool_disabled: {name}")
     result = await tool.handler(ctx, **(arguments or {}))
     return {"tool": name, "result": result}
