@@ -43,7 +43,8 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
   .stat b { display:block; font-size:22px; }
   .stat span { color:var(--muted); font-size:12px; }
   .muted { color:var(--muted); font-size:13px; }
-  .msg { padding:12px 14px; border-radius:14px; margin-bottom:10px; white-space:pre-wrap; line-height:1.7; }
+  .msg { padding:12px 14px; border-radius:14px; margin-bottom:10px; line-height:1.7; }
+  .msg .txt { white-space:pre-wrap; }
   .msg.user { background:#141B2C; border:1px solid var(--line); }
   .msg.bot { background:linear-gradient(135deg, rgba(139,92,246,.12), rgba(56,189,248,.08)); border:1px solid #23304a; }
   .chip { display:inline-block; font-size:11px; padding:3px 8px; border-radius:999px;
@@ -254,11 +255,11 @@ function viewChat() {
 }
 
 function renderMsg(m) {
-  if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;
+  if (m.role === 'user') return `<div class="msg user"><span class="txt">${esc(m.text)}</span></div>`;
   const chips = (m.tools || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('');
   const srcs = (m.sources || []).map((s) => `<div><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></div>`).join('');
   const imgs = (m.images || []).map((n) => `<img src="${API}/api/images/${encodeURIComponent(n)}" style="max-width:260px;border-radius:12px;margin-top:8px">`).join('');
-  return `<div class="msg bot">${esc(m.text)}${chips ? '<div style="margin-top:8px">' + chips + '</div>' : ''}
+  return `<div class="msg bot"><span class="txt">${esc(m.text)}</span>${chips ? '<div style="margin-top:8px">' + chips + '</div>' : ''}
     ${srcs ? '<div style="margin-top:8px">' + srcs + '</div>' : ''}${imgs}
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="copyMsg(${m.id})">نسخ</button></div></div>`;
 }
