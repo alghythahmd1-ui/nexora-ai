@@ -767,26 +767,44 @@ def pwa_icon():
 
 @app.get("/sw.js")
 def service_worker():
-    js = """const CACHE = 'nexora-v1';
-self.addEventListener('install', (e) => { self.skipWaiting(); });
-self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });
+    js = """const CACHE = 'nexora-v3';
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const names = await caches.keys();
+    await Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)));
+    await self.clients.claim();
+  })());
+});
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
-  event.respondWith(
-    caches.open(CACHE).then(async (cache) => {
-      const cached = await cache.match(event.request);
-      const network = fetch(event.request).then((res) => {
-        if (res.ok) cache.put(event.request, res.clone());
-        return res;
-      }).catch(() => cached);
-      return cached || network;
-    })
-  );
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
+  const isPage = request.mode === 'navigate' || url.pathname === '/app' || url.pathname === '/';
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    if (isPage) {
+      // network first so a deploy reaches users immediately; cache is the offline fallback
+      try {
+        const fresh = await fetch(request);
+        if (fresh.ok) cache.put(request, fresh.clone());
+        return fresh;
+      } catch (error) {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        throw error;
+      }
+    }
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    const response = await fetch(request);
+    if (response.ok) cache.put(request, response.clone());
+    return response;
+  })());
 });
 """
-    return Response(content=js, media_type="application/javascript", headers={"Cache-Control": "public, max-age=3600"})
-
+    return Response(content=js, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 @app.get("/api/tools")
 def list_tools() -> Dict[str, Any]:
