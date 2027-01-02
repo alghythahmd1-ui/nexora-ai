@@ -307,7 +307,7 @@ class Agent:
         }
 
     # --------------------------------------------------- other providers
-    async def _other_provider(self, message: str, history: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    async def _other_provider(self, message: str, history: List[Dict[str, Any]], only: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Fallback: ask the next configured provider when Gemini is unavailable."""
         try:
             try:
@@ -325,7 +325,7 @@ class Agent:
                 if content:
                     messages.append({"role": "model" if role in ("assistant", "model") else "user", "content": content[:3000]})
             messages.append({"role": "user", "content": message[:4000]})
-            outcome = await provider_chat(messages, keys, skip=["gemini"])
+            outcome = await provider_chat(messages, keys, skip=[] if only else ["gemini"], only=only)
             text = (outcome.get("text") or "").strip()
             if not text:
                 return None
@@ -396,12 +396,20 @@ class Agent:
         }
 
     # --------------------------------------------------------------- run
-    async def run(self, message: str, history: List[Dict[str, Any]], allow: Optional[List[str]] = None) -> Dict[str, Any]:
+    async def run(self, message: str, history: List[Dict[str, Any]], allow: Optional[List[str]] = None,
+                  provider: Optional[str] = None) -> Dict[str, Any]:
         started = time.time()
         task = self.ctx.store.add_task(message[:120], await self.plan(message))
         self.ctx.store.log_turn("user", message)
         try:
-            if self.settings.ai_enabled and await self._resolve_models():
+            if provider and provider != "gemini":
+                chosen = await self._other_provider(message, history, only=provider)
+                if chosen:
+                    result = chosen
+                else:
+                    result = await self._demo(message)
+                    result["steps"] = [f"المزوّد {provider} مش متظبط، رجعت للأدوات المحلية"] + result["steps"]
+            elif self.settings.ai_enabled and await self._resolve_models():
                 try:
                     result = await self._gemini(message, history, allow)
                 except Exception as exc:

@@ -216,6 +216,7 @@ const state = {
   thinking: localStorage.getItem('nexora_thinking') === '1',
   attached: null,
   toolsSel: null,
+  provider: null,
 };
 
 const ROTATIONS = [
@@ -461,6 +462,12 @@ function renderComposer() {
       <button class="ghost icon" id="mic-btn" onclick="toggleMic()" title="تسجيل صوتي">🎤</button>
       <button class="ghost ${state.thinking ? 'on' : ''}" id="think-btn" onclick="toggleThinking()" title="وضع التفكير">🧠 تفكير</button>
       <button class="ghost" id="tools-btn" onclick="toggleToolPicker()" title="اختار الأدوات">🛠 أدوات${state.toolsSel ? ' (' + state.toolsSel.length + ')' : ''}</button>
+      <select id="model-pick" style="width:auto;padding:7px 9px;font-size:12px" onchange="state.provider=this.value||null" title="اختيار النموذج">
+        <option value="">موديل تلقائي</option>
+        <option value="gemini">Gemini</option>
+        <option value="pollinations">Pollinations (بدون مفتاح)</option>
+        <option value="openrouter">OpenRouter</option>
+      </select>
       <span class="tag" id="attach-hint"></span>
       <span style="flex:1"></span>
       <button id="stop-btn" class="ghost hide" onclick="stopStream()">⏹ إيقاف</button>
@@ -480,7 +487,7 @@ function renderMsg(m) {
   const body = isUser ? `<span class="txt">${esc(m.text)}</span>` : mdRender(m.text || '');
   return `<div class="msg ${isUser ? 'user' : 'bot'}" data-id="${esc(m.id || '')}">
     ${body}
-    ${tools ? `<div style="margin-top:8px">${tools}</div>` : ''}
+    ${(tools || m.model) ? `<div style="margin-top:8px">${tools}${m.model ? `<span class="chip">${esc(m.model)}</span>` : ''}</div>` : ''}
     ${imgs ? `<div class="imgs">${imgs}</div>` : ''}
     ${srcs ? `<div class="srcs">${srcs}</div>` : ''}
     <div class="acts">
@@ -641,7 +648,7 @@ async function sendMessage() {
     const res = await fetch(API + '/api/agent/stream', {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, state.token ? { 'Authorization': 'Bearer ' + state.token } : {}),
-      body: JSON.stringify({ message: text, history, tools: state.toolsSel || null }),
+      body: JSON.stringify({ message: text, history, tools: state.toolsSel || null, provider: state.provider || null }),
       signal: controller.signal,
     });
     if (res.status === 402) {
@@ -664,7 +671,7 @@ async function sendMessage() {
           let payload = null;
           try { payload = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
           if (payload.delta) { botMsg.text += payload.delta; paintBot(botMsg); }
-          if (payload.meta) botMsg.tools = payload.meta.tools || [];
+          if (payload.meta) { botMsg.tools = payload.meta.tools || []; botMsg.model = payload.meta.model || ''; }
           if (payload.done) { botMsg.sources = payload.sources || []; botMsg.images = payload.images || []; }
           if (payload.error) botMsg.text += '\n[تعذر إكمال الرد]';
         }

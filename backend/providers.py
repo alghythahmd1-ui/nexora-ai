@@ -230,12 +230,15 @@ async def chat(
     saved_keys: Dict[str, str],
     skip: Optional[List[str]] = None,
     timeout: float = 25.0,
+    only: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Tries every configured provider in order and returns the first answer."""
     skip = skip or []
     attempts: List[Dict[str, Any]] = []
     for provider in CATALOG:
         if provider["name"] in skip:
+            continue
+        if only and provider["name"] != only:
             continue
         key = resolve_key(provider, saved_keys)
         if not key:
