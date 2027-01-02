@@ -102,3 +102,16 @@ def test_revenue_report(tmp_path):
     assert report["total_revenue"] >= 100
     assert report["approved_payments"] == 1
     assert report["paid_users"] == 1
+
+
+def test_usage_counters(tmp_path):
+    acc = make(tmp_path)
+    acc.record_usage("gemini", "gemini-3.5-flash-lite", 1200, True)
+    acc.record_usage("gemini", "gemini-3.5-flash-lite", 800, False)
+    acc.record_usage("pollinations", "openai-fast", 400, True)
+    usage = acc.usage()
+    day = list(usage)[0]
+    assert usage[day]["gemini"]["calls"] == 2
+    assert usage[day]["gemini"]["errors"] == 1
+    assert usage[day]["gemini"]["ms"] == 2000
+    assert usage[day]["pollinations"]["calls"] == 1

@@ -255,9 +255,20 @@ async function render(overview) {
         <div class="stat"><b>${esc(d.paid_users ?? 0)}</b><span>مشتركين مدفوعين</span></div>
         <div class="stat"><b>${esc(d.pending_payments ?? 0)}</b><span>مدفوعات معلقة</span></div>
       </div></div>
+      <div class="card"><b>استهلاك النماذج (آخر الأيام)</b>
+        <div id="usage-box" class="muted">…</div>
+      </div>
       <div class="card"><b>الإيراد حسب الشهر</b>
         ${months.map(([m, v]) => `<div class="item"><b>${esc(m)}</b> <span class="muted">${esc(v)}</span></div>`).join('') || '<p class="muted">لا يوجد مدفوعات مؤكدة بعد</p>'}
       </div>`;
+    const usage = await api('/api/admin/usage');
+    const days = Object.entries(usage.body.usage || {}).sort().reverse().slice(0, 7);
+    const box = document.getElementById('usage-box');
+    if (box) {
+      box.innerHTML = days.map(([day, rows]) => `<div class="item"><b>${esc(day)}</b>
+        ${Object.entries(rows).map(([provider, row]) => `<div class="muted">${esc(provider)}: ${esc(row.calls)} استدعاء · ${esc(row.errors)} خطأ · ${esc(Math.round((row.ms || 0) / 1000))} ثانية</div>`).join('')}
+      </div>`).join('') || '<p class="muted">مفيش استهلاك مسجل بعد</p>';
+    }
     return;
   }
   if (state.tab === 'coupons') {

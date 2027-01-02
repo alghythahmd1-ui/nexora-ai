@@ -539,6 +539,15 @@ async def agent_stream(req: AgentRequest, request: Request):
         except Exception:
             yield "data: " + _json.dumps({"error": "agent_failed"}, ensure_ascii=False) + "\n\n"
             return
+        try:
+            accounts.record_usage(
+                str(result.get("provider") or "gemini"),
+                str(result.get("model") or ""),
+                int(result.get("elapsed_ms") or 0),
+                True,
+            )
+        except Exception:
+            pass
         reply = str(result.get("reply") or "")
         yield "data: " + _json.dumps({"meta": {"mode": result.get("mode"), "model": result.get("model"), "tools": result.get("tools_used") or []}}, ensure_ascii=False) + "\n\n"
         for chunk in [reply[i:i + 24] for i in range(0, len(reply), 24)]:
@@ -1133,6 +1142,12 @@ def admin_create_coupon(req: CouponIn, x_nexora_admin_key: Optional[str] = Heade
         raise HTTPException(status_code=400, detail="code_required")
     accounts.log_admin("coupon_create", f"{item['code']} {item['tier']} {item['days']}d")
     return {"coupon": item}
+
+
+@app.get("/api/admin/usage")
+def admin_usage(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"usage": accounts.usage()}
 
 
 @app.get("/api/admin/revenue")

@@ -160,6 +160,7 @@ class Accounts:
             "notifications": [],
             "coupons": [],
             "tickets": [],
+            "usage": {},
         }
 
     def _load(self) -> Dict[str, Any]:
@@ -181,6 +182,7 @@ class Accounts:
         base.setdefault("notifications", [])
         base.setdefault("coupons", [])
         base.setdefault("tickets", [])
+        base.setdefault("usage", {})
         return base
 
     def _flush(self) -> None:
@@ -653,6 +655,29 @@ class Accounts:
                 return {"files": [], "images": []}
             bucket = user.get("assets") or {}
             return {"files": list(bucket.get("files") or []), "images": list(bucket.get("images") or [])}
+
+    def record_usage(self, provider: str, model: str, ms: int = 0, ok: bool = True) -> None:
+        """Daily counter per provider/model so the owner can watch consumption."""
+        day = _today()
+        key = (provider or "unknown")[:24]
+        with self._lock:
+            usage = self._data.setdefault("usage", {})
+            bucket = usage.setdefault(day, {})
+            row = bucket.setdefault(key, {"calls": 0, "errors": 0, "ms": 0, "models": {}})
+            row["calls"] = int(row.get("calls") or 0) + 1
+            if not ok:
+                row["errors"] = int(row.get("errors") or 0) + 1
+            row["ms"] = int(row.get("ms") or 0) + int(ms or 0)
+            if model:
+                models = row.setdefault("models", {})
+                models[model] = int(models.get(model) or 0) + 1
+            for stale in sorted(usage)[:-30]:
+                usage.pop(stale, None)
+            self._flush()
+
+    def usage(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._data.get("usage") or {})
 
     def open_ticket(self, user_id: str, text: str) -> Dict[str, Any]:
         with self._lock:
