@@ -155,6 +155,23 @@ class Jobs:
         except Exception as exc:
             self.update(job_id, status="failed", error=f"{type(exc).__name__}: {exc}"[:400])
 
+    def cancel(self, job_id: str) -> bool:
+        """Owner/user stops a running job; the worker task is cancelled."""
+        task = self._runners.get(job_id)
+        if task is not None:
+            task.cancel()
+        job = self.get(job_id)
+        if job is None:
+            return False
+        if job.get("status") in ("done", "failed", "canceled"):
+            return False
+        steps = job.get("steps") or []
+        for step in steps:
+            if step.get("status") == "running":
+                step["status"] = "canceled"
+        self.update(job_id, status="canceled", steps=steps, error="اتوقفت بطلب المستخدم")
+        return True
+
     def start(self, job_id: str, work: Callable[[str], Any]) -> None:
         task = asyncio.create_task(self.run(job_id, work))
         self._runners[job_id] = task

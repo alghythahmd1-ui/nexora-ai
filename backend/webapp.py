@@ -888,8 +888,15 @@ function jobCard(j) {
     <div style="height:6px;background:rgba(255,255,255,.08);border-radius:999px;margin:7px 0;overflow:hidden">
       <i style="display:block;height:100%;width:${esc(j.progress || 0)}%;background:linear-gradient(90deg,var(--purple),var(--blue))"></i></div>
     ${steps}
+    ${(j.status === 'running' || j.status === 'queued') ? `<div class="row" style="margin-top:6px"><button class="ghost" style="padding:4px 9px;font-size:11px" onclick="cancelJob('${esc(j.id)}')">إيقاف المهمة</button></div>` : ''}
     ${j.result ? `<details><summary class="tag">النتيجة</summary><div class="msg bot">${mdRender(j.result)}</div></details>` : ''}
     ${j.error ? `<div class="tag" style="color:var(--bad)">${esc(j.error)}</div>` : ''}</div>`;
+}
+
+async function cancelJob(id) {
+  const res = await api('/api/jobs/' + id + '/cancel', { method: 'POST' });
+  if (!res.ok) { alert(reasonText(res.body && res.body.detail, res.status)); return; }
+  renderJobs();
 }
 
 async function createJob() {

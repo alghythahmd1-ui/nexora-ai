@@ -35,3 +35,16 @@ def test_orchestrator_plan_and_run():
     assert outcome["agents"]
     assert outcome["sources"][0]["url"] == "https://example.com"
     assert "running" in seen
+
+
+def test_jobs_cancel(tmp_path):
+    import asyncio
+    from jobs import Jobs
+
+    store = Jobs(tmp_path)
+    job = store.create("u1", "مهمة", ["خطوة أولى", "خطوة تانية"])
+    store.update(job["id"], status="running", steps=[{"text": "خطوة أولى", "status": "running"}])
+    assert store.cancel(job["id"]) is True
+    canceled = store.get(job["id"])
+    assert canceled["status"] == "canceled"
+    assert store.cancel(job["id"]) is False

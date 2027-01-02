@@ -812,6 +812,17 @@ def list_assets(request: Request) -> Dict[str, Any]:
     return accounts.assets(user_id)
 
 
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    job = jobs.get(job_id)
+    if not job or job.get("user_id") != user_id:
+        raise HTTPException(status_code=404, detail="not_found")
+    if not jobs.cancel(job_id):
+        raise HTTPException(status_code=409, detail="not_running")
+    return {"job": jobs.get(job_id)}
+
+
 @app.get("/api/projects")
 def list_projects(request: Request) -> Dict[str, Any]:
     return {"projects": projects.list(_require_user(request))}
@@ -1228,6 +1239,22 @@ def my_notifications(request: Request) -> Dict[str, Any]:
 def admin_settings(req: SettingsIn, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     _admin_guard(x_nexora_admin_key or key)
     return {"settings": accounts.update_settings(**req.model_dump())}
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(self)")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data: blob:; "
+        "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+        "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+    )
+    return response
 
 
 @app.get("/app", response_class=HTMLResponse)
