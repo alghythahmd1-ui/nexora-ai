@@ -28,6 +28,7 @@ try:  # package import (uvicorn backend.main:app)
     from .config import settings
     from .accounts import Accounts
     from . import files as filetools
+    from .jobs import Jobs
     from . import auth as authlib
     from .memory import Store
     from .permissions import Approvals
@@ -68,6 +69,7 @@ def _resolve_data_dir() -> Path:
 DATA_DIR = _resolve_data_dir()
 store = Store(DATA_DIR)
 accounts = Accounts(DATA_DIR)
+jobs = Jobs(DATA_DIR)
 workspace = DATA_DIR / "workspace"
 workspace.mkdir(parents=True, exist_ok=True)
 ctx = Context(workspace, store, settings)
@@ -137,6 +139,11 @@ class UploadIn(BaseModel):
     name: str = Field(default="file", max_length=120)
     mime: str = Field(default="application/octet-stream", max_length=80)
     data: str = Field(min_length=1, max_length=12000000)  # base64
+
+
+class JobIn(BaseModel):
+    message: str = Field(min_length=3, max_length=4000)
+    user_id: Optional[str] = Field(default=None, max_length=80)
 
 
 class AgentRequest(BaseModel):
@@ -425,6 +432,53 @@ async def agent_stream(req: AgentRequest, request: Request):
             accounts.add_memory(effective_user, "طلب: " + req.message.strip()[:90])
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/jobs")
+async def create_job(req: JobIn, request: Request) -> Dict[str, Any]:
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("job:" + ip, 6):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    token_user = ""
+    raw_token = authlib.bearer(request.headers)
+    if raw_token:
+        payload = authlib.read_token(raw_token)
+        if not payload:
+            raise HTTPException(status_code=401, detail="bad_token")
+        token_user = str(payload.get("sub") or "")
+    if not token_user:
+        raise HTTPException(status_code=401, detail="token_required")
+    plan_steps = await agent.plan(req.message)
+    job = jobs.create(token_user, req.message, plan_steps[:6])
+
+    async def work(job_id: str) -> str:
+        current = jobs.get(job_id) or {}
+        steps = current.get("steps") or []
+        for index, step in enumerate(steps):
+            steps[index]["status"] = "running"
+            jobs.update(job_id, steps=steps)
+            result = await asyncio.wait_for(agent.run(req.message, []), timeout=120)
+            steps[index]["status"] = "done"
+            jobs.update(job_id, steps=steps, result=str(result.get("reply") or ""))
+            if index == len(steps) - 1:
+                return str(result.get("reply") or "")
+        return ""
+
+    jobs.start(job["id"], work)
+    return {"job": job}
+
+
+@app.get("/api/jobs")
+def list_jobs(user_id: str = Query(default=""), request: Request = None) -> Dict[str, Any]:
+    return {"jobs": jobs.list(user_id, 20)}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str) -> Dict[str, Any]:
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"job": job}
 
 
 @app.get("/api/plans")
