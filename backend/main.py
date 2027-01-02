@@ -19,7 +19,7 @@ from typing import Any, Deque, Dict, List, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 try:  # package import (uvicorn backend.main:app)
@@ -30,6 +30,8 @@ try:  # package import (uvicorn backend.main:app)
     from . import files as filetools
     from .jobs import Jobs
     from .orchestrator import Orchestrator
+    from .projects import Projects
+    from . import sandbox as sandbox_module
     from . import orchestrator as orchestrator_module
     from . import auth as authlib
     from .memory import Store
@@ -46,6 +48,8 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     import files as filetools  # type: ignore
     from jobs import Jobs  # type: ignore
     from orchestrator import Orchestrator  # type: ignore
+    from projects import Projects  # type: ignore
+    import sandbox as sandbox_module  # type: ignore
     import orchestrator as orchestrator_module  # type: ignore
     import auth as authlib  # type: ignore
     from permissions import Approvals  # type: ignore
@@ -75,6 +79,7 @@ DATA_DIR = _resolve_data_dir()
 store = Store(DATA_DIR)
 accounts = Accounts(DATA_DIR)
 jobs = Jobs(DATA_DIR)
+projects = Projects(DATA_DIR)
 workspace = DATA_DIR / "workspace"
 workspace.mkdir(parents=True, exist_ok=True)
 ctx = Context(workspace, store, settings)
@@ -150,6 +155,23 @@ class UploadIn(BaseModel):
 class JobIn(BaseModel):
     message: str = Field(min_length=3, max_length=4000)
     user_id: Optional[str] = Field(default=None, max_length=80)
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    kind: str = Field(default="api", max_length=20)
+    description: str = Field(default="", max_length=300)
+
+
+class ProjectFileIn(BaseModel):
+    path: str = Field(min_length=1, max_length=200)
+    content: str = Field(default="", max_length=600000)
+
+
+class ProjectRunIn(BaseModel):
+    path: str = Field(min_length=1, max_length=200)
+    stdin: str = Field(default="", max_length=4000)
+    language: str = Field(default="", max_length=20)
 
 
 class AgentRequest(BaseModel):
@@ -440,6 +462,17 @@ async def agent_stream(req: AgentRequest, request: Request):
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _require_user(request: Request) -> str:
+    raw = authlib.bearer(request.headers)
+    payload = authlib.read_token(raw) if raw else None
+    if not payload:
+        raise HTTPException(status_code=401, detail="token_required")
+    user_id = str(payload.get("sub") or "")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="token_required")
+    return user_id
+
+
 @app.post("/api/jobs")
 async def create_job(req: JobIn, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"
@@ -512,6 +545,105 @@ def get_job(job_id: str) -> Dict[str, Any]:
     if not job:
         raise HTTPException(status_code=404, detail="not_found")
     return {"job": job}
+
+
+@app.get("/api/projects")
+def list_projects(request: Request) -> Dict[str, Any]:
+    return {"projects": projects.list(_require_user(request))}
+
+
+@app.post("/api/projects")
+def create_project_endpoint(req: ProjectIn, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    project = projects.create(user_id, req.name, req.kind, req.description)
+    return {"project": project}
+
+
+@app.get("/api/projects/{project_id}")
+def get_project_endpoint(project_id: str, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    project = projects.get(user_id, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"project": project}
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project_endpoint(project_id: str, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    if not projects.delete(user_id, project_id):
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"deleted": True}
+
+
+@app.put("/api/projects/{project_id}/file")
+def write_project_file(project_id: str, req: ProjectFileIn, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    try:
+        entry = projects.write_file(user_id, project_id, req.path, req.content)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="not_found")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"file": entry}
+
+
+@app.get("/api/projects/{project_id}/file")
+def read_project_file(project_id: str, path: str = Query(default=""), request: Request = None) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    try:
+        content = projects.read_file(user_id, project_id, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if content is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"path": path, "content": content}
+
+
+@app.delete("/api/projects/{project_id}/file")
+def delete_project_file(project_id: str, path: str = Query(default=""), request: Request = None) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    try:
+        ok = projects.delete_file(user_id, project_id, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not ok:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"deleted": True}
+
+
+@app.get("/api/projects/{project_id}/download")
+def download_project(project_id: str, request: Request):
+    user_id = _require_user(request)
+    blob = projects.zip_bytes(user_id, project_id)
+    if blob is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    project = projects.get(user_id, project_id) or {}
+    filename = f"{project.get('id', project_id)}.zip"
+    return Response(
+        content=blob,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/projects/{project_id}/run")
+async def run_project_file(project_id: str, req: ProjectRunIn, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("run:" + ip, 10):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    try:
+        code = projects.read_file(user_id, project_id, req.path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if code is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    language = req.language or sandbox_module.language_for(req.path)
+    outcome = await sandbox_module.run(code, language, req.stdin)
+    outcome["path"] = req.path
+    outcome["language"] = language
+    return outcome
 
 
 @app.get("/api/plans")
