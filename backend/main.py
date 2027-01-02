@@ -483,6 +483,9 @@ async def create_job(req: JobIn, request: Request) -> Dict[str, Any]:
     if not payload:
         raise HTTPException(status_code=401, detail="token_required")
     user_id = str(payload.get("sub") or "")
+    quota = accounts.check_quota(user_id, "job")
+    if not quota.get("allowed"):
+        raise HTTPException(status_code=402, detail=quota.get("reason", "quota"))
     plan_steps = await orchestrator.plan(req.message)
     job = jobs.create(user_id, req.message, plan_steps)
 
@@ -555,6 +558,9 @@ def list_projects(request: Request) -> Dict[str, Any]:
 @app.post("/api/projects")
 def create_project_endpoint(req: ProjectIn, request: Request) -> Dict[str, Any]:
     user_id = _require_user(request)
+    quota = accounts.check_quota(user_id, "project", current_count=len(projects.list(user_id)))
+    if not quota.get("allowed"):
+        raise HTTPException(status_code=402, detail=quota.get("reason", "quota"))
     project = projects.create(user_id, req.name, req.kind, req.description)
     return {"project": project}
 
@@ -633,6 +639,9 @@ async def run_project_file(project_id: str, req: ProjectRunIn, request: Request)
     ip = (request.client.host if request.client else "unknown") or "unknown"
     if _key_limited("run:" + ip, 10):
         raise HTTPException(status_code=429, detail="rate_limited")
+    quota = accounts.check_quota(user_id, "sandbox")
+    if not quota.get("allowed"):
+        raise HTTPException(status_code=402, detail=quota.get("reason", "quota"))
     try:
         code = projects.read_file(user_id, project_id, req.path)
     except ValueError as exc:
@@ -649,14 +658,22 @@ async def run_project_file(project_id: str, req: ProjectRunIn, request: Request)
 @app.get("/api/plans")
 def plans() -> Dict[str, Any]:
     settings_row = accounts.settings()
+    tiers = accounts.plans()
+    ordered = [
+        {"id": tier, **spec}
+        for tier, spec in tiers.items()
+    ]
     return {
+        "plans": ordered,
+        "currency": settings_row["currency"],
+        "payment_methods": settings_row["payment_methods"],
+        # kept for app 1.0.1 compatibility
         "free": {"daily_limit": settings_row["free_daily_limit"]},
         "pro": {
             "price": settings_row["pro_price"],
             "currency": settings_row["currency"],
             "days": settings_row["pro_days"],
         },
-        "payment_methods": settings_row["payment_methods"],
     }
 
 
@@ -742,6 +759,34 @@ def admin_payment_decide(payment_id: str, decision: str, x_nexora_admin_key: Opt
     except KeyError:
         raise HTTPException(status_code=404, detail="unknown_payment")
     return JSONResponse(content=result)
+
+
+@app.get("/api/admin/plans")
+def admin_plans(x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    return {"plans": accounts.plans(), "currency": accounts.settings()["currency"]}
+
+
+@app.post("/api/admin/plans")
+async def admin_update_plans(request: Request, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    body = await request.json()
+    changes = body.get("plans") if isinstance(body, dict) else None
+    if not isinstance(changes, dict):
+        raise HTTPException(status_code=400, detail="bad_body")
+    return {"plans": accounts.update_plans(changes)}
+
+
+@app.post("/api/admin/users/{user_id}/plan")
+async def admin_set_user_plan(user_id: str, request: Request, x_nexora_admin_key: Optional[str] = Header(default=None), key: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    _admin_guard(x_nexora_admin_key or key)
+    body = await request.json()
+    tier = str((body or {}).get("plan") or "free")
+    days = int((body or {}).get("days") or 0)
+    user = accounts.set_plan(user_id, tier, days)
+    if not user:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"user": user}
 
 
 @app.post("/api/admin/settings")

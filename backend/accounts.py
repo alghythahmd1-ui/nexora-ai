@@ -24,12 +24,71 @@ def _today() -> str:
     return time.strftime("%Y-%m-%d")
 
 
+DEFAULT_PLANS = {
+    "free": {
+        "name_ar": "مجاني",
+        "name_en": "Free",
+        "price": 0,
+        "daily_messages": 10,
+        "jobs_per_day": 2,
+        "projects": 1,
+        "sandbox_runs_per_day": 5,
+        "agents": 3,
+        "days": 30,
+    },
+    "plus": {
+        "name_ar": "بلس",
+        "name_en": "Plus",
+        "price": 50,
+        "daily_messages": 60,
+        "jobs_per_day": 10,
+        "projects": 5,
+        "sandbox_runs_per_day": 30,
+        "agents": 6,
+        "days": 30,
+    },
+    "pro": {
+        "name_ar": "برو",
+        "name_en": "Pro",
+        "price": 100,
+        "daily_messages": 0,
+        "jobs_per_day": 30,
+        "projects": 20,
+        "sandbox_runs_per_day": 100,
+        "agents": 11,
+        "days": 30,
+    },
+    "business": {
+        "name_ar": "بزنس",
+        "name_en": "Business",
+        "price": 250,
+        "daily_messages": 0,
+        "jobs_per_day": 100,
+        "projects": 60,
+        "sandbox_runs_per_day": 300,
+        "agents": 11,
+        "days": 30,
+    },
+    "enterprise": {
+        "name_ar": "إنتربرايز",
+        "name_en": "Enterprise",
+        "price": 500,
+        "daily_messages": 0,
+        "jobs_per_day": 0,
+        "projects": 0,
+        "sandbox_runs_per_day": 0,
+        "agents": 11,
+        "days": 30,
+    },
+}
+
 DEFAULT_SETTINGS = {
     "free_daily_limit": 10,
     "pro_price": 100,
     "currency": "EGP",
     "pro_days": 30,
     "payment_methods": ["فودافون كاش", "USDT"],
+    "plans": DEFAULT_PLANS,
 }
 
 
@@ -105,6 +164,11 @@ class Accounts:
         base = self._empty()
         base.update({k: v for k, v in data.items() if k in base})
         base["settings"] = {**DEFAULT_SETTINGS, **(base.get("settings") or {})}
+        plans = dict(DEFAULT_PLANS)
+        for key, value in (base["settings"].get("plans") or {}).items():
+            if key in plans and isinstance(value, dict):
+                plans[key] = {**plans[key], **value}
+        base["settings"]["plans"] = plans
         return base
 
     def _flush(self) -> None:
@@ -126,6 +190,11 @@ class Accounts:
                         self._data["settings"][key] = max(0, int(changes[key]))
                     except (TypeError, ValueError):
                         pass
+            settings = self._data["settings"]
+            if "free_daily_limit" in changes:
+                settings["plans"]["free"]["daily_messages"] = settings["free_daily_limit"]
+            if "pro_price" in changes:
+                settings["plans"]["pro"]["price"] = settings["pro_price"]
             if changes.get("currency"):
                 self._data["settings"]["currency"] = str(changes["currency"])[:8]
             if changes.get("payment_methods"):
@@ -199,19 +268,37 @@ class Accounts:
             self._flush()
             return self.public(user)
 
+    def _active_plan(self, user: Dict[str, Any]) -> str:
+        tier = str(user.get("plan") or "free")
+        until = float(user.get("plan_until") or user.get("pro_until") or 0)
+        if tier == "free":
+            return "free"
+        return tier if until > time.time() else "free"
+
+    def plans(self) -> Dict[str, Any]:
+        return dict(self._data["settings"]["plans"])
+
     def public(self, user: Dict[str, Any]) -> Dict[str, Any]:
         """User view: never leaks other users or payment internals."""
         settings = self._data["settings"]
-        now = time.time()
-        pro = user.get("plan") == "pro" and float(user.get("pro_until") or 0) > now
+        tier = self._active_plan(user)
+        spec = self.plans().get(tier) or DEFAULT_PLANS["free"]
         used = int(user.get("used_today") or 0) if user.get("day") == _today() else 0
         return {
             "id": user["id"],
             "name": user.get("name", "مستخدم"),
-            "plan": "pro" if pro else "free",
-            "pro_until": user.get("pro_until", 0) if pro else 0,
+            "plan": tier,
+            "plan_name": spec.get("name_ar", tier),
+            "plan_until": float(user.get("plan_until") or user.get("pro_until") or 0) if tier != "free" else 0,
             "used_today": used,
-            "daily_limit": 0 if pro else int(settings["free_daily_limit"]),
+            "daily_limit": int(spec.get("daily_messages") or 0),
+            "limits": {
+                "daily_messages": int(spec.get("daily_messages") or 0),
+                "jobs_per_day": int(spec.get("jobs_per_day") or 0),
+                "projects": int(spec.get("projects") or 0),
+                "sandbox_runs_per_day": int(spec.get("sandbox_runs_per_day") or 0),
+                "agents": int(spec.get("agents") or 0),
+            },
             "pro_price": settings["pro_price"],
             "currency": settings["currency"],
             "payment_methods": settings["payment_methods"],
@@ -222,26 +309,93 @@ class Accounts:
             user = self._data["users"].get((user_id or "").strip())
             return self.public(user) if user else None
 
+    def _reset_day(self, user: Dict[str, Any]) -> None:
+        if user.get("day") != _today():
+            user["day"] = _today()
+            user["used_today"] = 0
+            user["jobs_today"] = 0
+            user["sandbox_today"] = 0
+
+    def _limit_for(self, user: Dict[str, Any], key: str) -> int:
+        tier = self._active_plan(user)
+        spec = self.plans().get(tier) or DEFAULT_PLANS["free"]
+        return int(spec.get(key) or 0)
+
     def check_and_count(self, user_id: str) -> Dict[str, Any]:
-        """Returns {allowed, reason, user}. Counts one message for free users."""
+        """Returns {allowed, reason, user}. Counts one message against the plan."""
         with self._lock:
             user = self._data["users"].get((user_id or "").strip())
             if user is None:
                 return {"allowed": False, "reason": "unknown_user", "user": None}
-            now = time.time()
-            pro = user.get("plan") == "pro" and float(user.get("pro_until") or 0) > now
-            if user.get("day") != _today():
-                user["day"] = _today()
-                user["used_today"] = 0
-            if pro:
-                self._flush()
-                return {"allowed": True, "reason": "", "user": self.public(user)}
-            limit = int(self._data["settings"]["free_daily_limit"])
-            if int(user.get("used_today") or 0) >= limit:
+            self._reset_day(user)
+            limit = self._limit_for(user, "daily_messages")
+            if limit and int(user.get("used_today") or 0) >= limit:
                 return {"allowed": False, "reason": "daily_limit", "user": self.public(user)}
             user["used_today"] = int(user.get("used_today") or 0) + 1
             self._flush()
             return {"allowed": True, "reason": "", "user": self.public(user)}
+
+    def check_quota(self, user_id: str, kind: str, current_count: int = 0) -> Dict[str, Any]:
+        """Counts one unit of a metered action (job / sandbox) or checks a hard cap (projects)."""
+        counter = {"job": "jobs_today", "sandbox": "sandbox_today"}.get(kind, "")
+        limit_key = {"job": "jobs_per_day", "sandbox": "sandbox_runs_per_day", "project": "projects"}.get(kind, "")
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return {"allowed": False, "reason": "unknown_user"}
+            self._reset_day(user)
+            limit = self._limit_for(user, limit_key) if limit_key else 0
+            if kind == "project":
+                if limit and current_count >= limit:
+                    return {"allowed": False, "reason": "project_limit", "limit": limit}
+                return {"allowed": True, "reason": "", "limit": limit}
+            if limit and int(user.get(counter) or 0) >= limit:
+                return {"allowed": False, "reason": kind + "_limit", "limit": limit}
+            if counter:
+                user[counter] = int(user.get(counter) or 0) + 1
+            self._flush()
+            return {"allowed": True, "reason": "", "limit": limit}
+
+    def set_plan(self, user_id: str, tier: str, days: int = 0) -> Optional[Dict[str, Any]]:
+        """Owner action: puts a user on a paid tier (or back to free)."""
+        tier = (tier or "free").strip()
+        if tier not in DEFAULT_PLANS:
+            return None
+        with self._lock:
+            user = self._data["users"].get((user_id or "").strip())
+            if user is None:
+                return None
+            spec = self.plans().get(tier) or DEFAULT_PLANS["free"]
+            span = int(days or spec.get("days") or 30)
+            user["plan"] = tier
+            if tier == "free":
+                user["plan_until"] = 0.0
+                user["pro_until"] = 0.0
+            else:
+                until = time.time() + span * 86400
+                user["plan_until"] = until
+                user["pro_until"] = until
+            self._flush()
+            return self.public(user)
+
+    def update_plans(self, changes: Dict[str, Any]) -> Dict[str, Any]:
+        """Owner action: edit prices and limits per plan."""
+        with self._lock:
+            plans = self._data["settings"]["plans"]
+            for tier, patch in (changes or {}).items():
+                if tier not in plans or not isinstance(patch, dict):
+                    continue
+                for field in ("price", "daily_messages", "jobs_per_day", "projects", "sandbox_runs_per_day", "agents", "days"):
+                    if field in patch:
+                        try:
+                            plans[tier][field] = int(patch[field])
+                        except (TypeError, ValueError):
+                            continue
+                for field in ("name_ar", "name_en"):
+                    if field in patch and isinstance(patch[field], str):
+                        plans[tier][field] = patch[field][:40]
+            self._flush()
+            return dict(plans)
 
     # ------------------------------------------------------------ payments
     def request_payment(
@@ -305,6 +459,7 @@ class Accounts:
                 base = max(float(user.get("pro_until") or 0), time.time())
                 user["pro_until"] = base + days * 86400
                 user["plan"] = "pro"
+                user["plan_until"] = time.time() + int(self._data["settings"].get("pro_days", 30)) * 86400
             self._flush()
             return {
                 "id": payment_id,
