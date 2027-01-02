@@ -850,7 +850,7 @@ def admin_health(x_nexora_admin_key: Optional[str] = Header(default=None), key: 
         "tools_enabled": sum(1 for tool in TOOLS.values() if tools_module.is_enabled(tool.name)),
         "providers": [p.get("id") for p in provider_registry.status(accounts.provider_keys())],
         "jobs": {"recent": len(jobs.list("", 50))},
-        "projects": len(projects.list("")),
+        "projects": sum(len(projects.list(u["id"])) for u in accounts.list_users(500)),
     }
 
 

@@ -16,7 +16,7 @@ def _env(*names: str, default: str = "") -> str:
 @dataclass
 class Settings:
     app_name: str = "NEXORA AI"
-    version: str = "0.3.0"
+    version: str = "1.1.0"
     ai_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY", "GOOGLE_API_KEY", "AI_API_KEY"))
     ai_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", default=""))
     admin_key: str = field(default_factory=lambda: _env("NEXORA_ADMIN_KEY"))
