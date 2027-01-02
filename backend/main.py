@@ -387,6 +387,15 @@ def auth_register(req: RegisterRequest, request: Request) -> Dict[str, Any]:
     return {"user": user, "token": authlib.issue_token(user["id"])}
 
 
+@app.post("/api/auth/guest")
+def auth_guest(request: Request) -> Dict[str, Any]:
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("guest:" + ip, 5):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    user = accounts.register_guest()
+    return {"user": user, "token": authlib.issue_token(user["id"]), "guest": True}
+
+
 @app.post("/api/auth/login")
 def auth_login(req: LoginRequest, request: Request) -> Dict[str, Any]:
     ip = (request.client.host if request.client else "unknown") or "unknown"

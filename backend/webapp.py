@@ -146,7 +146,10 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
       <textarea id="land-input" rows="2" placeholder="اكتب طلبك… بحث، كود، خطة، صورة، تحليل ملفات"></textarea>
       <div class="row" style="justify-content:space-between;margin-top:8px">
         <span class="tag">مجاني · بدون كارت · بالعربي</span>
-        <button onclick="landSend()">ابدأ</button>
+        <div class="row">
+          <button class="ghost" onclick="guestStart()">جرّب من غير تسجيل</button>
+          <button onclick="landSend()">ابدأ</button>
+        </div>
       </div>
     </div>
     <div class="sugg" id="sugg"></div>
@@ -308,6 +311,17 @@ function landSend() {
   if (!state.token) { showAuth('register'); return; }
   startWith(text);
 }
+async function guestStart() {
+  const res = await api('/api/auth/guest', { method: 'POST' });
+  if (!res.ok) { showAuth('register'); return; }
+  state.token = res.body.token;
+  state.user = res.body.user;
+  localStorage.setItem('nexora_token', state.token);
+  const text = ($('land-input').value || '').trim();
+  await boot();
+  if (text) { await startWith(text); }
+}
+
 function showAuth(kind) {
   $('landing').classList.add('hide');
   $('auth').classList.remove('hide');

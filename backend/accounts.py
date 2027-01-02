@@ -88,7 +88,7 @@ DEFAULT_SETTINGS = {
     "currency": "EGP",
     "pro_days": 30,
     "payment_methods": ["فودافون كاش", "USDT"],
-    "plans": DEFAULT_PLANS,
+    "plans": {key: dict(value) for key, value in DEFAULT_PLANS.items()},
 }
 
 
@@ -155,7 +155,11 @@ class Accounts:
         return {
             "users": {},
             "payments": [],
-            "settings": dict(DEFAULT_SETTINGS),
+            "settings": {
+                **{k: (list(v) if isinstance(v, list) else (dict(v) if isinstance(v, dict) else v))
+                   for k, v in DEFAULT_SETTINGS.items()},
+                "plans": {key: dict(value) for key, value in DEFAULT_PLANS.items()},
+            },
             "admin_log": [],
             "notifications": [],
             "coupons": [],
@@ -172,8 +176,9 @@ class Accounts:
             return self._empty()
         base = self._empty()
         base.update({k: v for k, v in data.items() if k in base})
-        base["settings"] = {**DEFAULT_SETTINGS, **(base.get("settings") or {})}
-        plans = dict(DEFAULT_PLANS)
+        base["settings"] = {**{k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_SETTINGS.items()},
+                            **(base.get("settings") or {})}
+        plans = {key: dict(value) for key, value in DEFAULT_PLANS.items()}
         for key, value in (base["settings"].get("plans") or {}).items():
             if key in plans and isinstance(value, dict):
                 plans[key] = {**plans[key], **value}
@@ -217,6 +222,25 @@ class Accounts:
                     self._data["settings"]["payment_methods"] = methods
             self._flush()
             return dict(self._data["settings"])
+
+    def register_guest(self) -> Dict[str, Any]:
+        """A throwaway account so a visitor can try before signing up (3 messages)."""
+        with self._lock:
+            user_id = "guest-" + uuid.uuid4().hex[:10]
+            user = {
+                "id": user_id,
+                "name": "زائر",
+                "plan": "free",
+                "pro_until": 0.0,
+                "day": _today(),
+                "used_today": 0,
+                "disabled": False,
+                "guest": True,
+                "created_at": _now(),
+            }
+            self._data["users"][user_id] = user
+            self._flush()
+            return self.public(user)
 
     def has_password(self, user_id: str) -> bool:
         with self._lock:
@@ -351,6 +375,8 @@ class Accounts:
                 return {"allowed": False, "reason": "unknown_user", "user": None}
             self._reset_day(user)
             limit = self._limit_for(user, "daily_messages")
+            if user.get("guest"):
+                limit = min(limit or 3, 3)
             if limit and int(user.get("used_today") or 0) >= limit:
                 return {"allowed": False, "reason": "daily_limit", "user": self.public(user)}
             user["used_today"] = int(user.get("used_today") or 0) + 1

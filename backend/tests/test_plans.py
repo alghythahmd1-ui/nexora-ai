@@ -115,3 +115,11 @@ def test_usage_counters(tmp_path):
     assert usage[day]["gemini"]["errors"] == 1
     assert usage[day]["gemini"]["ms"] == 2000
     assert usage[day]["pollinations"]["calls"] == 1
+
+
+def test_guest_account_has_three_messages(tmp_path):
+    acc = make(tmp_path)
+    guest = acc.register_guest()
+    assert guest["id"].startswith("guest-")
+    allowed = [acc.check_and_count(guest["id"])["allowed"] for _ in range(4)]
+    assert allowed == [True, True, True, False]
