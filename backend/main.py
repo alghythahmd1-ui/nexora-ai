@@ -34,6 +34,7 @@ try:  # package import (uvicorn backend.main:app)
     from .jobs import Jobs
     from .orchestrator import Orchestrator
     from .projects import Projects
+    from .conversations import Conversations
     from . import sandbox as sandbox_module
     from . import orchestrator as orchestrator_module
     from . import auth as authlib
@@ -53,6 +54,7 @@ except ImportError:  # direct import (uvicorn main:app from inside backend/)
     from jobs import Jobs  # type: ignore
     from orchestrator import Orchestrator  # type: ignore
     from projects import Projects  # type: ignore
+    from conversations import Conversations  # type: ignore
     import sandbox as sandbox_module  # type: ignore
     import orchestrator as orchestrator_module  # type: ignore
     import auth as authlib  # type: ignore
@@ -84,6 +86,7 @@ store = Store(DATA_DIR)
 accounts = Accounts(DATA_DIR)
 jobs = Jobs(DATA_DIR)
 projects = Projects(DATA_DIR)
+conversations = Conversations(DATA_DIR)
 workspace = DATA_DIR / "workspace"
 workspace.mkdir(parents=True, exist_ok=True)
 ctx = Context(workspace, store, settings)
@@ -160,6 +163,24 @@ class UploadIn(BaseModel):
 class JobIn(BaseModel):
     message: str = Field(min_length=3, max_length=4000)
     user_id: Optional[str] = Field(default=None, max_length=80)
+
+
+class ConversationIn(BaseModel):
+    title: str = Field(default="محادثة جديدة", max_length=80)
+
+
+class ConversationPatch(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=80)
+    pinned: Optional[bool] = None
+    archived: Optional[bool] = None
+
+
+class MessageIn(BaseModel):
+    role: str = Field(default="user", max_length=16)
+    text: str = Field(default="", max_length=20000)
+    tools: List[str] = Field(default_factory=list, max_length=20)
+    sources: List[Dict[str, Any]] = Field(default_factory=list, max_length=10)
+    images: List[str] = Field(default_factory=list, max_length=6)
 
 
 class ProjectIn(BaseModel):
@@ -605,6 +626,132 @@ def get_job(job_id: str) -> Dict[str, Any]:
     if not job:
         raise HTTPException(status_code=404, detail="not_found")
     return {"job": job}
+
+
+@app.get("/api/conversations")
+def list_conversations(request: Request, archived: bool = Query(default=False)) -> Dict[str, Any]:
+    return {"conversations": conversations.list(_require_user(request), archived)}
+
+
+@app.post("/api/conversations")
+def create_conversation(req: ConversationIn, request: Request) -> Dict[str, Any]:
+    return {"conversation": conversations.create(_require_user(request), req.title)}
+
+
+@app.get("/api/conversations/search")
+def search_conversations(request: Request, q: str = Query(default="")) -> Dict[str, Any]:
+    return {"results": conversations.search(_require_user(request), q)}
+
+
+@app.get("/api/conversations/{conversation_id}")
+def get_conversation(conversation_id: str, request: Request) -> Dict[str, Any]:
+    item = conversations.get(_require_user(request), conversation_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"conversation": item}
+
+
+@app.patch("/api/conversations/{conversation_id}")
+def patch_conversation(conversation_id: str, req: ConversationPatch, request: Request) -> Dict[str, Any]:
+    item = conversations.update(
+        _require_user(request), conversation_id,
+        title=req.title, pinned=req.pinned, archived=req.archived,
+    )
+    if not item:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"conversation": item}
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(conversation_id: str, request: Request) -> Dict[str, Any]:
+    if not conversations.delete(_require_user(request), conversation_id):
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"deleted": True}
+
+
+@app.post("/api/conversations/{conversation_id}/messages")
+def append_message(conversation_id: str, req: MessageIn, request: Request) -> Dict[str, Any]:
+    message = conversations.append(
+        _require_user(request), conversation_id, req.role, req.text, req.tools, req.sources, req.images,
+    )
+    if not message:
+        raise HTTPException(status_code=404, detail="not_found")
+    return {"message": message}
+
+
+class SandboxIn(BaseModel):
+    code: str = Field(min_length=1, max_length=20000)
+    language: str = Field(default="python", max_length=20)
+    stdin: str = Field(default="", max_length=4000)
+
+
+@app.post("/api/sandbox/run")
+async def sandbox_run(req: SandboxIn, request: Request) -> Dict[str, Any]:
+    user_id = _require_user(request)
+    ip = (request.client.host if request.client else "unknown") or "unknown"
+    if _key_limited("sbrun:" + ip, 12):
+        raise HTTPException(status_code=429, detail="rate_limited")
+    quota = accounts.check_quota(user_id, "sandbox")
+    if not quota.get("allowed"):
+        raise HTTPException(status_code=402, detail=quota.get("reason", "quota"))
+    return await sandbox_module.run(req.code, req.language, req.stdin)
+
+
+@app.get("/manifest.webmanifest")
+def pwa_manifest() -> JSONResponse:
+    manifest = {
+        "name": "NEXORA AI — YOUR AI AGENT",
+        "short_name": "NEXORA",
+        "description": "وكيل ذكاء اصطناعي بأدوات حقيقية ووكلاء متخصصين",
+        "lang": "ar",
+        "dir": "rtl",
+        "start_url": "/app",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#05060B",
+        "theme_color": "#8B5CF6",
+        "icons": [
+            {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"},
+            {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable"},
+        ],
+    }
+    return JSONResponse(content=manifest, media_type="application/manifest+json")
+
+
+@app.get("/icon.svg")
+def pwa_icon():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+        '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0" stop-color="#8B5CF6"/><stop offset="1" stop-color="#38BDF8"/></linearGradient></defs>'
+        '<rect width="512" height="512" rx="112" fill="#05060B"/>'
+        '<path d="M128 384V128h48l160 176V128h48v256h-48L176 208v176z" fill="url(#g)"/>'
+        '<circle cx="384" cy="128" r="26" fill="#38BDF8"/></svg>'
+    )
+    return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/sw.js")
+def service_worker():
+    js = """const CACHE = 'nexora-v1';
+self.addEventListener('install', (e) => { self.skipWaiting(); });
+self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
+  event.respondWith(
+    caches.open(CACHE).then(async (cache) => {
+      const cached = await cache.match(event.request);
+      const network = fetch(event.request).then((res) => {
+        if (res.ok) cache.put(event.request, res.clone());
+        return res;
+      }).catch(() => cached);
+      return cached || network;
+    })
+  );
+});
+"""
+    return Response(content=js, media_type="application/javascript", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/api/tools")
