@@ -11,6 +11,11 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.svg">
+<meta property="og:title" content="NEXORA AI — وكيل ذكاء اصطناعي بالعربي">
+<meta property="og:description" content="بحث بمصادر، كود بيتشغّل فعليًا، مشاريع وملفات، مستندات Word وExcel، ووكلاء متخصصين. مجاني وبدون كارت.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="/icon.svg">
+<meta name="twitter:card" content="summary_large_image">
 <title>NEXORA AI — YOUR AI AGENT</title>
 <style>
   :root {
@@ -67,6 +72,17 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
   .bigbox textarea { border:0; background:transparent; resize:none; font-size:16px; min-height:56px; }
   .sugg { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:16px; }
   .sugg button { background:rgba(255,255,255,.05); color:var(--text); border:1px solid var(--line); font-weight:600; font-size:13px; }
+  .features { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px; margin-top:44px; text-align:right; }
+  .feature { padding:16px; border-radius:16px; background:rgba(255,255,255,.03); border:1px solid var(--line); }
+  .feature b { display:block; font-size:14px; margin-bottom:5px; }
+  .feature span { color:var(--muted); font-size:12.5px; line-height:1.7; }
+  .faq { margin-top:38px; text-align:right; }
+  .faq h2 { font-size:17px; margin-bottom:12px; }
+  .faq details { background:rgba(255,255,255,.03); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:8px; }
+  .faq summary { cursor:pointer; font-weight:700; font-size:13.5px; }
+  .faq p { color:var(--muted); font-size:13px; margin:9px 0 0; line-height:1.8; }
+  .foot { display:flex; gap:16px; justify-content:center; margin-top:38px; padding-bottom:28px; font-size:12.5px; }
+  .foot a { color:var(--muted); }
   .tools-strip { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; margin-top:26px; }
   .tools-strip a { padding:9px 14px; border-radius:12px; background:rgba(255,255,255,.04); border:1px solid var(--line); color:var(--muted); font-size:13px; }
   .tools-strip a:hover { color:var(--text); border-color:rgba(139,92,246,.4); }
@@ -164,6 +180,29 @@ WEBAPP_HTML = r"""<!DOCTYPE html>
     <div style="margin-top:34px" class="muted">
       عندك حساب؟ <a href="#" onclick="showAuth('login');return false">سجّل دخول</a> ·
       <a href="#" onclick="showAuth('register');return false">حساب جديد</a>
+    </div>
+
+    <div class="features">
+      <div class="feature"><b>بحث بمصادر حقيقية</b><span>ردود مع روابط تقدر تفتحها وتتأكد منها.</span></div>
+      <div class="feature"><b>كود بيتشغّل فعلًا</b><span>زر «تشغيل» بينفّذ الكود في ساندبوكس ويعرض الناتج.</span></div>
+      <div class="feature"><b>وكلاء متخصصين</b><span>11 وكيل + موزّع بيقسّم المهمة الكبيرة خطوات.</span></div>
+      <div class="feature"><b>مشاريع وملفات</b><span>ملفات حقيقية، تنزيل ZIP، ومعاينة برابط.</span></div>
+      <div class="feature"><b>مستندات جاهزة</b><span>Word وExcel بتفتح على جهازك.</span></div>
+      <div class="feature"><b>بالصوت</b><span>اتكلم وNEXORA يسمعك ويرد عليك صوت.</span></div>
+    </div>
+
+    <div class="faq">
+      <h2>أسئلة سريعة</h2>
+      <details><summary>محتاج أدفع عشان أجرّب؟</summary><p>لا. الباقة المجانية فيها 10 رسائل يوميًا، وفيه تجربة من غير تسجيل بـ3 رسائل.</p></details>
+      <details><summary>بياناتي فين؟</summary><p>محادثاتك بتتخزن على الخادم عشان تفتحها من أي جهاز، وتقدر تحذف أي محادثة أو تحذف حسابك كله من الإعدادات. <a href="https://alghythahmd1-ui.github.io/nexora-ai/privacy.html" target="_blank" rel="noopener">سياسة الخصوصية</a>.</p></details>
+      <details><summary>بيشتغل على الموبايل؟</summary><p>أيوه — من المتصفح، وتقدر تثبته على الشاشة الرئيسية زي أي تطبيق.</p></details>
+      <details><summary>فيه تطبيق أندرويد؟</summary><p>فيه نسخة APK على <a href="https://alghythahmd1-ui.github.io/nexora-ai/" target="_blank" rel="noopener">صفحة التحميل</a>.</p></details>
+    </div>
+
+    <div class="foot">
+      <a href="https://alghythahmd1-ui.github.io/nexora-ai/privacy.html" target="_blank" rel="noopener">الخصوصية</a>
+      <a href="https://alghythahmd1-ui.github.io/nexora-ai/delete-account.html" target="_blank" rel="noopener">حذف الحساب</a>
+      <a href="https://alghythahmd1-ui.github.io/nexora-ai/" target="_blank" rel="noopener">تطبيق أندرويد</a>
     </div>
   </div>
 </div>
